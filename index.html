@@ -1191,7 +1191,7 @@ window.doDailyCheck=function(){
 /* ----------------------------- 搜索 ----------------------------- */
 function renderSearch(seq){
   setShell('搜索本子');
-  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID 或关键词（作者搜索可看该作者作品）"></div>'
+  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID、关键词或作者名"></div>'
     +'<button class="tool-btn" onclick="doSearchByTag(0)">综合搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(1)">按ID/作品名搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(2)">按作者搜索</button>'
@@ -1224,11 +1224,11 @@ function renderWeek(seq){
   $view.innerHTML='<div class="section-title">每周必看 / 榜单</div>'
     +'<button class="tool-btn" onclick="openWeekList(\'manga\',\'漫画\')">每周必看 · 漫画</button>'
     +'<button class="tool-btn" onclick="openWeekList(\'another\',\'其他\')">每周必看 · 其他</button>'
-    +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类（最多喜欢）</button>'
+    +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类</button>'
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
 }
 window.openWeekList=function(type,label){ nav('/list',{type:'week',wtype:type,title:'每周必看（'+label+'）',page:'1'}); };
-window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'本周',title:'人气排行：全部',page:'1'}); };
+window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'本周',title:'人气排行 · 全站分类',page:'1'}); };
 
 /* ----------------------------- 分类 ----------------------------- */
 async function renderCategories(seq){
@@ -1238,8 +1238,8 @@ async function renderCategories(seq){
     var raw=await api.categories();
     if(isStale(seq)) return;
     var cats=[]; if(Array.isArray(raw)) cats=raw; else if(raw&&Array.isArray(raw.categories)) cats=raw.categories; else if(raw&&Array.isArray(raw.list)) cats=raw.list;
-    var html='<div class="section-title">分类列表（淡黄色标题）</div>';
-    if(!cats.length) html+='<div class="empty-box">没有获取到分类数据。</div>';
+    var html='<div class="section-title">分类列表</div>';
+    if(!cats.length) html+='<div class="empty-box">暂无分类数据</div>';
     cats.forEach(function(c){
       if(!c||typeof c!=='object') return;
       var id=String(c.id!==undefined&&c.id!==null?c.id:''); if(!id) return;
@@ -1286,7 +1286,7 @@ async function renderHotTags(seq){
     var tags=await api.hotTags();
     if(isStale(seq)) return;
     var html='<div class="section-title">热门标签</div>';
-    if(!tags.length) html+='<div class="empty-box">没有获取到热门标签。</div>';
+    if(!tags.length) html+='<div class="empty-box">暂无热门标签</div>';
     tags.forEach(function(t){
       if(t===null||t===undefined||String(t)==='') return;
       var title='标签搜索 · '+t;
@@ -1326,7 +1326,7 @@ async function renderList(seq,p){
     if(isStale(seq)) return;
     var total=res.total>0?res.total:res.items.length;
     var html='<div class="list-head">'+esc(title+'  |  第 '+page+' 页  |  共 '+total+' 条')+'</div>';
-    if(!res.items.length) html+='<div class="empty-box">（没有数据）</div>';
+    if(!res.items.length) html+='<div class="empty-box">暂无内容</div>';
     res.items.forEach(function(it,idx){
       var line='作者: '+(it.author||'未知')+(it.extra?('  ·  更新 '+fmtDate(it.extra)):'');
       var href=hrefFor('/detail',{id:it.id});
@@ -1416,8 +1416,8 @@ function toggleFavoriteFor(aid, fav){
     try {
       toast('正在处理');
       var type=await api.toggleFavorite(aid);
-      if(fav){ if(type==='remove') toast('取消收藏成功'); else if(type==='add') toast('该作品未收藏'); else toast('操作完成：'+type); }
-      else { if(type==='add') toast('收藏成功'); else if(type==='remove') toast('该作品已收藏'); else toast('操作完成：'+type); }
+      if(fav){ if(type==='remove') toast('取消收藏成功'); else if(type==='add') toast('该作品未收藏'); else toast('操作完成'); }
+      else { if(type==='add') toast('收藏成功'); else if(type==='remove') toast('该作品已收藏'); else toast('操作完成'); }
       renderRoute();
     } catch(e){ toast('操作失败：'+(e.message||e)); }
   });
@@ -1432,7 +1432,7 @@ async function renderFolders(seq){
     if(isStale(seq)) return;
     var fl=Array.isArray(d.folder_list)?d.folder_list:[];
     var html='<div class="section-title">收藏夹分组</div>';
-    if(!fl.length) html+='<div class="empty-box">当前没有自定义收藏夹（所有收藏都在默认收藏里）。</div>';
+    if(!fl.length) html+='<div class="empty-box">当前没有自定义收藏夹。</div>';
     fl.forEach(function(f){
       if(!f||typeof f!=='object') return;
       var fid=String(f.FID!==undefined&&f.FID!==null?f.FID:(f['0']!==undefined?f['0']:''));
@@ -1477,7 +1477,7 @@ async function renderFavTags(seq){
     var tags=await api.favoriteTags();
     if(isStale(seq)) return;
     var html='<div class="section-title">收藏标签</div>';
-    if(!tags.length) html+='<div class="empty-box">（暂无收藏标签）</div>';
+    if(!tags.length) html+='<div class="empty-box">暂无收藏标签</div>';
     tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') html+='<div class="tag-item">• '+esc(t)+'</div>'; });
     html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
     $view.innerHTML=html;
@@ -1513,7 +1513,7 @@ async function renderComments(seq,p){
     var total=parseInt(d.total||0,10)||0;
     var list=Array.isArray(d.list)?d.list:(Array.isArray(d.content)?d.content:[]);
     var html='<div class="section-title">评论 JM'+esc(aid)+' · 第 '+page+' 页'+(total>0?(' · 共 '+total+' 条'):'')+'</div>';
-    if(!list.length) html+='<div class="empty-box">（没有评论）</div>';
+    if(!list.length) html+='<div class="empty-box">暂无评论</div>';
     list.forEach(function(c){ if(!c||typeof c!=='object') return; var uname=c.username||c.nickname||c.uid||'用户'; html+='<div class="info-card" style="margin-bottom:8px;"><div class="comment-user">'+esc(uname)+'</div><div class="comment-text">'+esc(stripHtml(c.content||''))+'</div></div>'; });
     if(page>1 || list.length>=20){
       html+='<div class="two-col">';
@@ -1547,8 +1547,8 @@ function renderTheme(seq){
   }
   $view.innerHTML='<div class="section-title">主题选择</div>'
     +'<div class="gate-note">主题会应用到首页、设置和阅读器，并保存在本机。</div>'
-    +card('dark','深色蓝','深色背景搭配青蓝色强调色，夜间阅读更舒适。','dark')
-    +card('pink','淡粉色','浅色淡粉背景搭配玫粉色强调色，柔和明亮。','pink')
+    +card('dark','深色蓝','深色背景，蓝色系配色，夜间阅读更舒适。','dark')
+    +card('pink','淡粉色','浅粉色背景，粉色系配色，柔和明亮。','pink')
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
 }
 window.setTheme=function(t){
