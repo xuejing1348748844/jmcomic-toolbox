@@ -1391,11 +1391,9 @@ function renderDetailHTML(album,aid){
   rows.forEach(function(r){ if(!r[0].startsWith('发布日期')||pubDate) html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'">'+esc(r[1])+'</div></div>'; });
   html+='</div>'
     +'<button class="tool-btn pink" onclick="openReaderFor(\''+esc(aid)+'\')">'+(cont?'继续阅读':'阅读本子')+'</button>'
-    +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '')
     +'<button class="tool-btn pink" id="favBtn">'+(fav?'取消收藏':'收藏作品')+'</button>'
-    +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>'
-    +'<button class="tool-btn" onclick="goHistoryBack()">返回上一页</button>'
-    +'<button class="tool-btn yellow" onclick="goHomeMain()">返回主目录</button>';
+    +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '')
+    +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>';
   $view.innerHTML=html;
   hydrateCovers($view);
   var ab=$('authorBtn'); if(ab) ab.onclick=function(){ openAuthorWorks(author.split(',')[0].trim()); };
