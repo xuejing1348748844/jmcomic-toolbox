@@ -1955,7 +1955,8 @@ async function openChapter(r, idx, startPage, initial){
     requestAnimationFrame(function(){
       if(reader!==r || r.generation!==gen) return;
       scrollToPage(r,r.pageIdx,false);
-      requestPage(r,r.pageIdx);
+      // 进入章节后同时加载本章全部图片，不等滑动到附近才触发
+      for(var pi=0;pi<r.images.length;pi++) requestPage(r,pi);
     });
   } catch(e){
     if(reader!==r || r.generation!==gen) return;
@@ -2050,6 +2051,21 @@ function saveCachedTiles(key,decoded){
   } catch(e){}
 }
 function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
+var decodeActive=0, decodeWaitQueue=[], DECODE_CONCURRENCY=2;
+function withDecodeSlot(task){
+  return new Promise(function(resolve,reject){
+    function start(){
+      decodeActive++;
+      Promise.resolve().then(task).then(resolve,reject).finally(function(){
+        decodeActive--;
+        var next=decodeWaitQueue.shift();
+        if(next) next();
+      });
+    }
+    if(decodeActive<DECODE_CONCURRENCY) start();
+    else decodeWaitQueue.push(start);
+  });
+}
 function requestPage(r, index){
   if(!r || reader!==r) return;
   if(r.loadingChapter) return;
@@ -2058,13 +2074,9 @@ function requestPage(r, index){
   var gen=r.generation, q=r.quality, pid=r.photoId, filename=r.images[index];
   var cacheKey=tileCacheKey(pid,filename,q);
   r.pending.add(index);
-  r.queue = r.queue.then(async function(){
-    if(r.pending.has(index)) r.pending.delete(index);
-    if(reader!==r || r.generation!==gen) return;
-    if(r.scrolling || r.loadingChapter) return;
-    if(Math.abs(index-r.pageIdx)>1) return;
-    if(r.loaded.has(index)) return;
+  (async function(){
     try {
+      if(reader!==r || r.generation!==gen || r.loaded.has(index)) return;
       // 优先直接读取上次已解码/已拼接好的分片缓存，命中后跳过下载和解码
       var decoded=await loadCachedTiles(cacheKey);
       var fromCache=!!decoded;
@@ -2072,14 +2084,19 @@ function requestPage(r, index){
       if(!decoded){
         var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
         var blob=await fetchPageBlob(pid, filename);
-        if(reader!==r || r.generation!==gen || r.scrolling) return;
-        decoded=await decodePageToTiles(blob, num, qualityWidth(q));
+        if(reader!==r || r.generation!==gen) return;
+        // 所有页面的网络请求同时发起；解码/编码并发限制为 2，按完成顺序连续生成全部页面
+        decoded=await withDecodeSlot(function(){
+          if(reader!==r || r.generation!==gen) return Promise.resolve(null);
+          return decodePageToTiles(blob, num, qualityWidth(q));
+        });
+        if(!decoded) return;
       }
       if(reader!==r || r.generation!==gen){
         revokeDecodedTiles(decoded);
         return;
       }
-      if(Math.abs(index-r.pageIdx)>1 || r.loaded.has(index)){
+      if(r.loaded.has(index)){
         revokeDecodedTiles(decoded);
         return;
       }
@@ -2090,8 +2107,10 @@ function requestPage(r, index){
       }
     } catch(e){
       if(reader===r && r.generation===gen) showPageError(r,index,e);
+    } finally {
+      if(r.generation===gen) r.pending.delete(index);
     }
-  }).catch(function(){});
+  })().catch(function(){});
 }
 async function renderPageTiles(r,index,decoded,gen){
   var slot=r.slots[index];
@@ -2192,7 +2211,7 @@ window.changeQuality=function(q){
   }
   if(reader.mode==='WEBTOON' && slot){ reader.scrollEl.scrollTop=Math.max(0,slot.offsetTop+delta); }
   toast('已切换画质：高画质');
-  requestPage(reader,reader.pageIdx);
+  for(var qi=0;qi<reader.images.length;qi++) requestPage(reader,qi);
 };
 function onWindowResize(){
   if(!reader || reader.loadingChapter || !reader.slots || !reader.slots.length) return;
