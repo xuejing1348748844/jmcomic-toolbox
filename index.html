@@ -1745,6 +1745,16 @@ function buildReaderShell(r){
   r.scrollEl.addEventListener('scroll', onReaderScroll, {passive:true});
   r.scrollEl.addEventListener('click', function(e){
     if(e.target.closest && e.target.closest('.page-error-btn')) return;
+    // 单页/日漫模式：点击图片左侧上一页、右侧下一页，中间区域切换顶部/底部控件
+    if(reader===r && r.mode!=='WEBTOON' && !r.loadingChapter && r.images && r.images.length){
+      var slot=e.target.closest ? e.target.closest('.page-slot') : null;
+      if(slot){
+        var rect=slot.getBoundingClientRect();
+        var ratio=(e.clientX-rect.left)/Math.max(1,rect.width);
+        if(ratio<0.4){ readerPrevPage(); return; }
+        if(ratio>0.6){ readerNextPage(); return; }
+      }
+    }
     toggleReaderControls();
   });
   r.pagesEl.addEventListener('click', function(e){
