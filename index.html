@@ -1273,10 +1273,10 @@ async function fetchPageBlob(photoId, filename){
 
 async function decodePageToTiles(blob, num, targetWidth){
   var src=null, sw=0, sh=0, objUrl=null, isBitmap=false;
-  // iPhone Safari 优先让内核在解码时直接缩放到目标宽度，少一次整张大图缩放，明显更快
-  if(targetWidth>0 && typeof createImageBitmap==='function'){
+  // 关键：必须保留原图完整尺寸再按原始像素分条拆解，不能先缩放再解码，否则中低画质下分条边界会错位
+  if(typeof createImageBitmap==='function'){
     try {
-      src=await createImageBitmap(blob,{resizeWidth:targetWidth,resizeQuality:'medium'});
+      src=await createImageBitmap(blob);
       isBitmap=true; sw=src.width; sh=src.height;
       if(!sw||!sh){ try{src.close();}catch(e){} src=null; isBitmap=false; }
     } catch(e){ src=null; isBitmap=false; }
