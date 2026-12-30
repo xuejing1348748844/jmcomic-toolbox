@@ -194,6 +194,60 @@ var store = {
   remove: function(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
 
+/* 本地持久缓存：IndexedDB 存原图与已处理分片，localStorage 存详情/章节元数据，继续阅读无需重新联网和解码 */
+var PAGE_CACHE_VER='v3';
+var pageBlobMem=new Map();
+var idbPromise=null;
+function idbOpen(){
+  if(idbPromise) return idbPromise;
+  idbPromise=new Promise(function(resolve,reject){
+    try {
+      if(!window.indexedDB) throw new Error('no indexedDB');
+      var req=indexedDB.open('jmcomic_toolbox_cache',1);
+      req.onupgradeneeded=function(){ var db=req.result; if(!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs'); if(!db.objectStoreNames.contains('json')) db.createObjectStore('json'); };
+      req.onsuccess=function(){ resolve(req.result); };
+      req.onerror=function(){ reject(req.error||new Error('idb open fail')); };
+      req.onblocked=function(){ reject(new Error('idb blocked')); };
+    } catch(e){ reject(e); }
+  });
+  idbPromise.catch(function(){ idbPromise=null; });
+  return idbPromise;
+}
+function idbGet(storeName,key){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve,reject){
+      try {
+        var tx=db.transaction(storeName,'readonly');
+        var r=tx.objectStore(storeName).get(key);
+        r.onsuccess=function(){ resolve(r.result); };
+        r.onerror=function(){ reject(r.error); };
+      } catch(e){ reject(e); }
+    });
+  });
+}
+function idbPut(storeName,key,val){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve,reject){
+      try {
+        var tx=db.transaction(storeName,'readwrite');
+        tx.objectStore(storeName).put(val,key);
+        tx.oncomplete=function(){ resolve(true); };
+        tx.onerror=function(){ reject(tx.error); };
+        tx.onabort=function(){ reject(tx.error); };
+      } catch(e){ reject(e); }
+    });
+  });
+}
+function cacheRead(key,maxAge){
+  try {
+    var raw=store.get(key,''); if(!raw) return null;
+    var o=JSON.parse(raw);
+    if(!o || typeof o!=='object' || !('v' in o) || !o.t) return null;
+    return { value:o.v, fresh:(Date.now()-o.t)<=maxAge };
+  } catch(e){ return null; }
+}
+function cacheWrite(key,value){ try { store.set(key,JSON.stringify({t:Date.now(),v:value})); } catch(e){} }
+
 var domains = DEFAULT_DOMAINS.slice();
 (function(){ var s = store.get('jm_domains',''); if(s.trim()){ domains = s.split('\n').map(function(x){return x.trim();}).filter(Boolean); if(!domains.length) domains = DEFAULT_DOMAINS.slice(); } })();
 
@@ -538,7 +592,7 @@ var api = {
     return d;
   },
   chapterMeta: async function(photoId){
-    var sid='220980', aid=String(photoId);
+    var sid='220980', aid=String(photoId), okMeta=false;
     try {
       var ts=Math.floor(Date.now()/1000);
       var token=md5(''+ts+CONTENT_SECRET);
@@ -551,11 +605,11 @@ var api = {
       clearTimeout(timer);
       if(resp.ok){
         var txt=await resp.text();
-        var ms=txt.match(/var\s+scramble_id\s*=\s*(\d+)/); if(ms) sid=ms[1];
-        var ma=txt.match(/var\s+aid\s*=\s*(\d+)/); if(ma) aid=ma[1];
+        var ms=txt.match(/var\s+scramble_id\s*=\s*(\d+)/); if(ms){ sid=ms[1]; okMeta=true; }
+        var ma=txt.match(/var\s+aid\s*=\s*(\d+)/); if(ma){ aid=ma[1]; if(ms) okMeta=true; }
       }
     } catch(e){}
-    return { scrambleId:sid, aid:aid };
+    return { scrambleId:sid, aid:aid, ok:okMeta };
   },
   toggleFavorite: async function(aid){ var d=await apiPostObj('/favorite',{aid:String(aid)}); return String(d.type||''); },
   favoriteFolder: async function(page, folderId, order){ return await apiGetObj('/favorite',{page:String(page),folder_id:String(folderId),o:order}); },
@@ -1027,10 +1081,21 @@ async function renderDetail(seq,p){
   setShell('本子详情');
   $view.innerHTML=loadingHTML('正在加载内容');
   try {
-    var album=await api.album(id);
+    var album=albumCache.get(id);
+    var cachedAlbum=album?null:cacheRead('jm_c_album_'+id, 30*60*1000);
+    if(!album && cachedAlbum){
+      album=cachedAlbum.value;
+      if(!cachedAlbum.fresh){ api.album(id).then(function(a){ albumCache.set(id,a); cacheWrite('jm_c_album_'+id,a); }).catch(function(){}); }
+    }
+    if(!album){
+      album=await api.album(id);
+      albumCache.set(id,album);
+      cacheWrite('jm_c_album_'+id,album);
+    }
     if(isStale(seq)) return;
     var aid=String(album.id!==undefined&&album.id!==null?album.id:id);
     albumCache.set(aid,album);
+    if(aid!==id) cacheWrite('jm_c_album_'+aid,album);
     renderDetailHTML(album, aid);
   } catch(e){
     if(isStale(seq)) return;
@@ -1248,12 +1313,19 @@ function calcScrambleNum(scrambleId, hashAid, filename){
 }
 
 async function fetchPageBlob(photoId, filename){
+  var memKey=String(photoId)+'|'+String(filename);
+  if(pageBlobMem.has(memKey)) return pageBlobMem.get(memKey);
+  var blobKey='page|'+PAGE_CACHE_VER+'|'+memKey;
+  try {
+    var cached=await idbGet('blobs',blobKey);
+    if(cached && cached.size>=512){ pageBlobMem.set(memKey,cached); return cached; }
+  } catch(e){}
   var hosts=imgHosts.slice();
   var lastErr=null;
   for(var round=0; round<2; round++){
     for(var i=0;i<hosts.length;i++){
       var host=hosts[i]; if(!host) continue;
-      var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename)+'?v='+Math.floor(Date.now()/1000);
+      var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
       var ctrl=new AbortController(); var timer=setTimeout(function(){try{ctrl.abort();}catch(e){}}, 16000);
       try {
         var resp=await fetch(url,{credentials:'omit',signal:ctrl.signal,cache:'force-cache'});
@@ -1264,6 +1336,8 @@ async function fetchPageBlob(photoId, filename){
         var blob=await resp.blob();
         if(blob.size<512) continue;
         setImageHost(host);
+        pageBlobMem.set(memKey,blob);
+        try{ idbPut('blobs',blobKey,blob).catch(function(){}); }catch(e){}
         return blob;
       } catch(e){ clearTimeout(timer); lastErr=e; }
     }
@@ -1352,7 +1426,7 @@ async function decodePageToTiles(blob, num, targetWidth){
       }
       var outBlob=await new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.82); });
       if(!outBlob) throw new Error('图片编码失败');
-      tiles.push({url:URL.createObjectURL(outBlob),width:outW,height:th});
+      tiles.push({url:URL.createObjectURL(outBlob),blob:outBlob,width:outW,height:th});
       canvas.width=0; canvas.height=0;
     }
     return {width:outW,height:outH,tiles:tiles};
@@ -1367,7 +1441,12 @@ async function renderReader(seq, p){
   $view.innerHTML='<div class="reader-root"><div class="reader-overlay"><div class="spinner"></div><div>正在打开阅读</div></div></div>';
   var album=albumCache.get(albumId);
   try {
-    if(!album){ album=await api.album(albumId); albumCache.set(albumId,album); }
+    var cachedAlbum=album?null:cacheRead('jm_c_album_'+albumId, 30*60*1000);
+    if(!album && cachedAlbum){
+      album=cachedAlbum.value;
+      if(!cachedAlbum.fresh){ api.album(albumId).then(function(a){ albumCache.set(albumId,a); cacheWrite('jm_c_album_'+albumId,a); }).catch(function(){}); }
+    }
+    if(!album){ album=await api.album(albumId); albumCache.set(albumId,album); cacheWrite('jm_c_album_'+albumId,album); }
     if(isStale(seq)) return;
     var aid=String(album.id!==undefined&&album.id!==null?album.id:albumId);
     var series=Array.isArray(album.series)?album.series.filter(function(x){return x&&typeof x==='object';}).slice():[];
@@ -1479,12 +1558,28 @@ async function openChapter(r, idx, startPage, initial){
   if($('readerStatus')) $('readerStatus').textContent='正在加载章节…';
   try {
     var ch=r.chapters[idx];
-    var detail=await api.chapter(ch.id);
+    var chKey='jm_c_chapter_'+ch.id, metaKey='jm_c_meta_'+ch.id;
+    var cch=cacheRead(chKey, 24*3600*1000);
+    var cmeta=cacheRead(metaKey, 7*24*3600*1000);
+    var pDetail;
+    if(cch){
+      pDetail=Promise.resolve(cch.value);
+      if(!cch.fresh){ api.chapter(ch.id).then(function(d){ cacheWrite(chKey,d); }).catch(function(){}); }
+    } else {
+      pDetail=api.chapter(ch.id).then(function(d){ cacheWrite(chKey,d); return d; });
+    }
+    var pMeta;
+    if(cmeta){
+      pMeta=Promise.resolve(cmeta.value);
+      if(!cmeta.fresh){ api.chapterMeta(ch.id).then(function(m){ if(m&&m.ok) cacheWrite(metaKey,m); }).catch(function(){}); }
+    } else {
+      pMeta=api.chapterMeta(ch.id).catch(function(){return {scrambleId:'220980',aid:String(ch.id)};}).then(function(m){ if(m&&m.ok) cacheWrite(metaKey,m); return m; });
+    }
+    var res=await Promise.all([pDetail,pMeta]);
     if(reader!==r || r.generation!==gen) return;
+    var detail=res[0], meta=res[1];
     var imgs=Array.isArray(detail.images)?detail.images.map(function(x){return String(x);}).filter(function(x){return x!==''; }):[];
     if(!imgs.length) throw new Error('本章没有可显示的图片');
-    var meta=await api.chapterMeta(ch.id).catch(function(){return {scrambleId:'220980',aid:String(ch.id)};});
-    if(reader!==r || r.generation!==gen) return;
     r.chapterIdx=idx;
     r.photoId=String(ch.id);
     r.images=imgs;
@@ -1557,12 +1652,33 @@ function onReaderIdle(r){
     if(r.pageIdx+1<r.images.length) requestPage(r, r.pageIdx+1);
   }, 320);
 }
+function tileCacheKey(pid,filename,q){ return 'tiles|'+PAGE_CACHE_VER+'|'+pid+'|'+filename+'|'+q; }
+async function loadCachedTiles(key){
+  try {
+    var rec=await idbGet('blobs',key);
+    if(rec && rec.tiles && rec.tiles.length){
+      return { width:rec.w, height:rec.h, tiles:rec.tiles.map(function(t){
+        return {url:URL.createObjectURL(t.blob), width:t.width, height:t.height};
+      }) };
+    }
+  } catch(e){}
+  return null;
+}
+function saveCachedTiles(key,decoded){
+  try {
+    var rec={ w:decoded.width, h:decoded.height, tiles:decoded.tiles.map(function(t){ return {blob:t.blob, width:t.width, height:t.height}; }) };
+    for(var i=0;i<rec.tiles.length;i++){ if(!rec.tiles[i].blob) return; }
+    idbPut('blobs',key,rec).catch(function(){});
+  } catch(e){}
+}
+function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
 function requestPage(r, index){
   if(!r || reader!==r) return;
   if(r.loadingChapter) return;
   if(index<0 || index>=r.images.length) return;
   if(r.loaded.has(index) || r.pending.has(index)) return;
   var gen=r.generation, q=r.quality, pid=r.photoId, filename=r.images[index];
+  var cacheKey=tileCacheKey(pid,filename,q);
   r.pending.add(index);
   r.queue = r.queue.then(async function(){
     if(r.pending.has(index)) r.pending.delete(index);
@@ -1571,16 +1687,22 @@ function requestPage(r, index){
     if(Math.abs(index-r.pageIdx)>1) return;
     if(r.loaded.has(index)) return;
     try {
-      var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
-      var blob=await fetchPageBlob(pid, filename);
-      if(reader!==r || r.generation!==gen || r.scrolling) return;
-      var decoded=await decodePageToTiles(blob, num, qualityWidth(q));
+      // 优先直接读取上次已解码/已拼接好的分片缓存，命中后跳过下载和解码
+      var decoded=await loadCachedTiles(cacheKey);
+      if(reader!==r || r.generation!==gen){ revokeDecodedTiles(decoded); return; }
+      if(!decoded){
+        var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
+        var blob=await fetchPageBlob(pid, filename);
+        if(reader!==r || r.generation!==gen || r.scrolling) return;
+        decoded=await decodePageToTiles(blob, num, qualityWidth(q));
+        saveCachedTiles(cacheKey,decoded);
+      }
       if(reader!==r || r.generation!==gen){
-        decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
+        revokeDecodedTiles(decoded);
         return;
       }
       if(Math.abs(index-r.pageIdx)>1 || r.loaded.has(index)){
-        decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
+        revokeDecodedTiles(decoded);
         return;
       }
       await renderPageTiles(r,index,decoded,gen);
