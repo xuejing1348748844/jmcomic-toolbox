@@ -199,6 +199,108 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 <div id="toast"></div>
 <div id="modalLayer"><div class="modal" id="modalBox"></div></div>
 
+<script id="jmDecodeWorker" type="text/plain">
+/* JM 图片解码 Worker：使用 OffscreenCanvas 完成解密拼条、缩放与 JPEG 编码，主线程只接收结果 */
+self.onmessage = async function(ev){
+  var d=ev.data||{};
+  var id=d.id;
+  try {
+    if(typeof OffscreenCanvas==='undefined' || typeof createImageBitmap!=='function'){
+      self.postMessage({id:id, unsupported:true});
+      return;
+    }
+    var probe=new OffscreenCanvas(1,1);
+    if(typeof probe.convertToBlob!=='function' || !probe.getContext || !probe.getContext('2d')){
+      self.postMessage({id:id, unsupported:true});
+      return;
+    }
+    var src=await createImageBitmap(d.blob);
+    var sw=src.width, sh=src.height;
+    if(!sw||!sh) throw new Error('图片尺寸异常');
+    var num=d.num||0, targetWidth=d.targetWidth||0;
+    var mime=String(d.mime||'').toLowerCase();
+    // 无需解密、无需缩放且不超限的图片直接复用原始 Blob，避免画布重绘与重新编码
+    if(num<=0 && !(targetWidth>0 && targetWidth<sw) && sh<=12000 && sw*sh<=8000000 && mime.indexOf('image/gif')!==0){
+      try{ src.close(); }catch(e){}
+      self.postMessage({id:id, ok:true, width:sw, height:sh, raw:true, tiles:[{blob:d.blob,width:sw,height:sh}]});
+      return;
+    }
+    var outW=sw, outH=sh;
+    if(targetWidth>0 && targetWidth<outW){
+      outH=Math.max(1,Math.round(outH*targetWidth/outW));
+      outW=targetWidth;
+    }
+    if(outH>12000){ outW=Math.max(1,Math.round(outW*12000/outH)); outH=12000; }
+    if(outW*outH>8000000){
+      var s=Math.sqrt(8000000/(outW*outH));
+      outW=Math.max(1,Math.floor(outW*s)); outH=Math.max(1,Math.floor(outH*s));
+    }
+    var tileH=1400;
+    var total=Math.max(1,Math.ceil(outH/tileH));
+    var parts=Math.max(1,num||1);
+    var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
+    var scaleOut=outH/sh;
+    var pool=[];
+    function acquire(w,h){
+      var c=pool.pop();
+      if(!c){ c=new OffscreenCanvas(w,h); }
+      else { c.width=w; c.height=h; }
+      return c;
+    }
+    function release(c){ try{ c.width=1; c.height=1; }catch(e){} pool.push(c); }
+    async function encodeTile(t){
+      var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
+      var canvas=acquire(outW,th);
+      var ctx=canvas.getContext('2d',{alpha:false});
+      if(!ctx) throw new Error('画布不可用');
+      ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
+      ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
+      var drawSlice=function(ys,ye,d0,d1){
+        var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
+        if(c1<=c0) return;
+        var p0=(c0-d0)/(d1-d0), p1=(c1-d0)/(d1-d0);
+        var sy0=ys+p0*(ye-ys), sy1=ys+p1*(ye-ys);
+        if(sy1<=sy0) return;
+        ctx.drawImage(src,0,sy0,sw,sy1-sy0,0,c0-tileTop,outW,c1-c0);
+      };
+      if(num<=0){
+        drawSlice(0,sh,0,outH);
+      } else {
+        for(var i=0;i<num;i++){
+          var move=sliceBase;
+          var ySrc=sh-(sliceBase*(i+1))-sliceOver;
+          var yDst=sliceBase*i;
+          if(i===0){ move+=sliceOver; } else { yDst+=sliceOver; }
+          if(move<=0) continue;
+          var ys=Math.max(0,Math.min(sh,ySrc));
+          var yd=Math.max(0,Math.min(sh,yDst));
+          var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
+          var yeDst=Math.max(0,Math.min(sh,yDst+move));
+          if(yeSrc<=ys||yeDst<=yd) continue;
+          var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
+          drawSlice(ys,yeSrc,d0,d1);
+        }
+      }
+      var outBlob=await canvas.convertToBlob({type:'image/jpeg',quality:0.82});
+      if(!outBlob) throw new Error('图片编码失败');
+      release(canvas);
+      return {blob:outBlob,width:outW,height:th};
+    }
+    var results=new Array(total), next=0;
+    async function runner(){
+      while(next<total){ var idx=next++; results[idx]=await encodeTile(idx); }
+    }
+    var runners=[];
+    var concurrency=Math.min(2,total);
+    for(var r=0;r<concurrency;r++) runners.push(runner());
+    await Promise.all(runners);
+    try{ src.close(); }catch(e){}
+    self.postMessage({id:id, ok:true, width:outW, height:outH, tiles:results});
+  } catch(e){
+    self.postMessage({id:id, ok:false, error:String((e&&e.message)||e)});
+  }
+};
+</script>
 <script>
 /* ==========================================================================
    JMComic 工具箱 · 纯原生 HTML / CSS / JS 网页版
@@ -1372,7 +1474,70 @@ async function fetchPageBlob(photoId, filename){
   throw new Error('图片加载失败'+((lastErr&&lastErr.message)?('：'+lastErr.message):''));
 }
 
+var decodeWorker=null, decodeWorkerBroken=false, decodeWorkerSeq=0, decodeWaiters={};
+function failDecodeWorker(err){
+  if(decodeWorker){ try{ decodeWorker.terminate(); }catch(e){} }
+  decodeWorker=null; decodeWorkerBroken=true;
+  Object.keys(decodeWaiters).forEach(function(k){
+    var w=decodeWaiters[k]; delete decodeWaiters[k];
+    try{ clearTimeout(w.timer); }catch(e){}
+    try{ w.reject(err||new Error('worker error')); }catch(e){}
+  });
+}
+function getDecodeWorker(){
+  if(decodeWorkerBroken) return null;
+  if(decodeWorker) return decodeWorker;
+  if(typeof Worker==='undefined' || typeof OffscreenCanvas==='undefined' || typeof createImageBitmap!=='function'){ decodeWorkerBroken=true; return null; }
+  try {
+    var proto=OffscreenCanvas.prototype;
+    if(!proto || typeof proto.convertToBlob!=='function' || typeof proto.getContext!=='function'){ decodeWorkerBroken=true; return null; }
+    var el=document.getElementById('jmDecodeWorker');
+    if(!el || !String(el.textContent||'').trim()){ decodeWorkerBroken=true; return null; }
+    var url=URL.createObjectURL(new Blob([el.textContent],{type:'application/javascript'}));
+    var w=new Worker(url);
+    w.onmessage=function(ev){
+      var d=ev.data||{}; var waiter=decodeWaiters[d.id]; if(!waiter) return;
+      delete decodeWaiters[d.id]; clearTimeout(waiter.timer);
+      if(d.unsupported){ failDecodeWorker(new Error('worker unsupported')); waiter.reject(new Error('worker unsupported')); return; }
+      if(d.ok){ waiter.resolve(d); } else { waiter.reject(new Error(d.error||'worker decode fail')); }
+    };
+    w.onerror=function(){ failDecodeWorker(new Error('worker error')); };
+    w.onmessageerror=function(){ failDecodeWorker(new Error('worker message error')); };
+    decodeWorker=w;
+    return w;
+  } catch(e){ decodeWorkerBroken=true; return null; }
+}
+function decodeInWorker(blob,num,targetWidth){
+  return new Promise(function(resolve,reject){
+    var w=getDecodeWorker();
+    if(!w){ reject(new Error('worker error')); return; }
+    var id=++decodeWorkerSeq;
+    var waiter={resolve:resolve,reject:reject,timer:null};
+    waiter.timer=setTimeout(function(){
+      if(decodeWaiters[id]){ delete decodeWaiters[id]; failDecodeWorker(new Error('worker timeout')); }
+    }, 45000);
+    decodeWaiters[id]=waiter;
+    try { w.postMessage({id:id, blob:blob, num:num, targetWidth:targetWidth, mime:blob.type||''}); }
+    catch(e){ delete decodeWaiters[id]; clearTimeout(waiter.timer); reject(e); }
+  });
+}
 async function decodePageToTiles(blob, num, targetWidth){
+  if(!decodeWorkerBroken){
+    try {
+      var res=await decodeInWorker(blob, num, targetWidth);
+      if(res && res.ok && res.tiles && res.tiles.length){
+        return { width:res.width, height:res.height, tiles:res.tiles.map(function(t){
+          return {url:URL.createObjectURL(t.blob), blob:t.blob, width:t.width, height:t.height};
+        }) };
+      }
+    } catch(e){
+      var msg=String((e&&e.message)||e);
+      if(msg==='worker unsupported' || msg==='worker error' || msg==='worker message error' || msg==='worker timeout' || msg.indexOf('画布不可用')>=0) failDecodeWorker(e);
+    }
+  }
+  return decodePageToTilesMain(blob, num, targetWidth);
+}
+async function decodePageToTilesMain(blob, num, targetWidth){
   var src=null, sw=0, sh=0, objUrl=null, isBitmap=false;
   // 关键：必须保留原图完整尺寸再按原始像素分条拆解，不能先缩放再解码，否则中低画质下分条边界会错位
   if(typeof createImageBitmap==='function'){
@@ -1401,6 +1566,11 @@ async function decodePageToTiles(blob, num, targetWidth){
   }
   try {
     if(!sw||!sh) throw new Error('图片尺寸异常');
+    num=num||0;
+    var mime=String(blob.type||'').toLowerCase();
+    if(num<=0 && !(targetWidth>0 && targetWidth<sw) && sh<=12000 && sw*sh<=8000000 && mime.indexOf('image/gif')!==0){
+      return {width:sw,height:sh,tiles:[{url:URL.createObjectURL(blob),blob:blob,width:sw,height:sh}]};
+    }
     var outW=sw, outH=sh;
     if(targetWidth>0 && targetWidth<outW){
       outH=Math.max(1,Math.round(outH*targetWidth/outW));
@@ -1416,14 +1586,21 @@ async function decodePageToTiles(blob, num, targetWidth){
     var parts=Math.max(1,num||1);
     var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
     var scaleOut=outH/sh;
-    var tiles=[];
-    for(var t=0;t<total;t++){
+    var pool=[];
+    function acquire(w,h){
+      var c=pool.pop();
+      if(!c) c=document.createElement('canvas');
+      c.width=w; c.height=h;
+      return c;
+    }
+    function release(c){ try{ c.width=1; c.height=1; }catch(e){} pool.push(c); }
+    async function encodeTile(t){
       var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
-      var canvas=document.createElement('canvas'); canvas.width=outW; canvas.height=th;
+      var canvas=acquire(outW,th);
       var ctx=canvas.getContext('2d',{alpha:false});
+      if(!ctx) throw new Error('画布不可用');
       ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
       ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
-      // 只画落在当前分片内的一段，不向上下扩展，避免相邻分块重叠/拉伸
       var drawSlice=function(ys,ye,d0,d1){
         var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
         if(c1<=c0) return;
@@ -1446,17 +1623,24 @@ async function decodePageToTiles(blob, num, targetWidth){
           var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
           var yeDst=Math.max(0,Math.min(sh,yDst+move));
           if(yeSrc<=ys||yeDst<=yd) continue;
-          // 目标坐标取整，相邻分块共用同一条边界，去掉亚像素白缝
           var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
           drawSlice(ys,yeSrc,d0,d1);
         }
       }
       var outBlob=await new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.82); });
       if(!outBlob) throw new Error('图片编码失败');
-      tiles.push({url:URL.createObjectURL(outBlob),blob:outBlob,width:outW,height:th});
-      canvas.width=0; canvas.height=0;
+      release(canvas);
+      return {url:URL.createObjectURL(outBlob),blob:outBlob,width:outW,height:th};
     }
-    return {width:outW,height:outH,tiles:tiles};
+    var results=new Array(total), next=0;
+    async function runner(){
+      while(next<total){ var idx=next++; results[idx]=await encodeTile(idx); }
+    }
+    var runners=[];
+    var concurrency=Math.min(2,total);
+    for(var r=0;r<concurrency;r++) runners.push(runner());
+    await Promise.all(runners);
+    return {width:outW,height:outH,tiles:results};
   } finally {
     if(objUrl){ try{ URL.revokeObjectURL(objUrl); }catch(e){} }
     if(isBitmap && src && src.close){ try{ src.close(); }catch(e){} }
