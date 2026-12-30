@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231011808">
+<meta name="app-version" content="20261231012441">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -2556,7 +2556,7 @@ function recycleLoadedPages(r){
   }
   r.loaded.forEach(function(info,idx){
     if(idx>=lo && idx<=hi) return;
-    // 视口内的页永远不卸载（页码在滑动中可能滞后一帧），其余超出 ±5 页的立即回收
+    // 视口内的页永远不卸载（页码在滑动中可能滞后一帧），其余超出 ±3 页的立即回收
     if(inViewport(idx)){ holdYoung=true; return; }
     remove.push(idx);
   });
@@ -2796,7 +2796,6 @@ function updateVisiblePage(r){
     var probe=r.scrollEl.scrollTop + (r.scrollEl.clientHeight||window.innerHeight||600)*0.45;
     best=findWebtoonPage(r, probe);
   }
-  if(r.holdsActive && (r.scrollSpeed||0)<=READER_HOLD_SPEED){ r.holdsActive=0; releasePageHolds(r); }
   if(best!==r.pageIdx && best>=0 && best<r.images.length){
     r.pageIdx=best;
     updateReaderProgress(r);
@@ -2848,7 +2847,6 @@ function onReaderScroll(){
     onReaderIdle(r);
   }, 180);
 }
-var READER_HOLD_SPEED=1600; /* 只有滑动速度超过该值（快速上滑/甩动）才延迟揭开页面，正常阅读速度不受影响 */
 function releasePageHolds(r){
   if(!r || !r.pagesEl) return;
   var holds=r.pagesEl.querySelectorAll('.page-hold');
@@ -2857,6 +2855,7 @@ function releasePageHolds(r){
 function onReaderIdle(r){
   if(reader!==r || r.loadingChapter || r.scrolling) return;
   r.scrollSpeed=0; r.speedTs=0;
+  r.holdsActive=0;
   releasePageHolds(r);
   if(!r.images.length) return;
   updateVisiblePage(r);
@@ -2919,8 +2918,8 @@ function pumpDecodeSlots(){
 }
 var PAGE_LOAD_CONCURRENCY=5;
 var PAGE_LOAD_CONCURRENCY_FAST=9;
-var READER_WINDOW_BACK=5, READER_WINDOW_AHEAD=5; /* 加载窗口：当前页前后各 5 页 */
-var READER_KEEP_BACK=5, READER_KEEP_AHEAD=5; /* 常驻窗口：离开这 ±5 页立即回收 */
+var READER_WINDOW_BACK=3, READER_WINDOW_AHEAD=3; /* 加载窗口：当前页前后各 3 页（与常驻窗口一致，避免“刚加载就回收”） */
+var READER_KEEP_BACK=3, READER_KEEP_AHEAD=3; /* 常驻窗口：最多 7 页常驻，离开这 ±3 页立即回收 */
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
@@ -2935,7 +2934,7 @@ function ensureReaderWindow(r){
   if(!r || !r.images || !r.images.length || r.loadingChapter) return;
   ensurePageQueue(r);
   var n=r.images.length;
-  // 加载窗口固定为当前页前后各 5 页（不再随速度变化），预读两侧对称
+  // 加载窗口固定为当前页前后各 3 页（不再随速度变化），预读两侧对称
   var lo=Math.max(0, r.pageIdx-READER_WINDOW_BACK), hi=Math.min(n-1, r.pageIdx+READER_WINDOW_AHEAD);
   // 滑出窗口仍在排队的页面直接取消排队，等以后滑回来再按需加载，避免后台把整本漫画下载完
   if(r.pageQueue.length){
@@ -3089,8 +3088,9 @@ async function renderPageTiles(r,index,decoded,gen){
   }
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height, at:Date.now()});
   // 滑动中先盖一层静态浅色遮罩，等手指停下（onReaderIdle）再一起揭开：快速上滑时就不会出现页面“突然冒出”的闪动
-  // 只有挂载时这块页面已经落在视口里（说明是“迟到才出现”），才先盖遮罩；在视口下方就位的页面照常立刻显示，正常阅读不受影响
-  if(!paged && r.scrolling && (r.scrollSpeed||0)>READER_HOLD_SPEED){
+  // 挂载时如果这一页已经落在视口里（说明它是“迟到才出现”的），先盖遮罩，等手指停下再揭开；
+  // 在视口下方就位的页面照常立刻显示，正常阅读（含慢速回看）不会出现遮挡
+  if(!paged && r.scrolling){
     var stNow=slot.offsetTop, shNow=slot.offsetHeight;
     var vTop=r.scrollEl.scrollTop, vH=r.scrollEl.clientHeight||window.innerHeight||600;
     if(shNow>0 && stNow<vTop+vH && stNow+shNow>vTop){
