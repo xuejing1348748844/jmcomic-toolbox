@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230231557">
+<meta name="app-version" content="20261230233526">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -613,6 +613,7 @@ function mergedImageHosts(){
 function setImageHost(host){
   var h=normalizeImageHost(host);
   if(!h) return;
+  warmImageHost(h);
   // 成功域名已在最前时不重复写 localStorage，避免每一页都触发同步存储
   if(normalizeImageHost(imgHosts[0])===h) return;
   imgHosts=imgHosts.filter(function(x){return normalizeImageHost(x)!==h;}); imgHosts.unshift(h);
@@ -662,11 +663,25 @@ async function getCachedCoverUrl(id){
   } catch(e){}
   return null;
 }
-var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800, HOST_BACKUP_STAGGER=550;
+var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800, HOST_BACKUP_STAGGER=550, HOST_FAST_FALLBACK_DELAY=900;
+/* 优先线路成功一次后预热连接：后续页面与封面复用同一条 TLS 连接，省掉重复建连握手 */
+var warmedHosts={};
+function warmImageHost(host){
+  var h=normalizeImageHost(host);
+  if(!h || warmedHosts[h]) return;
+  warmedHosts[h]=1;
+  try {
+    var dns=document.createElement('link'); dns.rel='dns-prefetch'; dns.href='https://'+h;
+    var pre=document.createElement('link'); pre.rel='preconnect'; pre.href='https://'+h; pre.crossOrigin='anonymous';
+    document.head.appendChild(dns); document.head.appendChild(pre);
+  } catch(e){}
+}
 /* 封面与漫画图片共用：先用当前最优线路，失败或超时后按间隔逐条启用备用线路，避免瞬间大量并发请求 */
-function raceHosts(hosts, startHost){
+function raceHosts(hosts, startHost, opts){
   return new Promise(function(resolve){
     if(!hosts || !hosts.length){ resolve({error:new Error('无可用线路')}); return; }
+    // 首图可传入更短的备用线路启动间隔，让第一张图更快换线路重试
+    var fallbackDelay=(opts && opts.fallbackDelay>0)?opts.fallbackDelay:HOST_FALLBACK_DELAY;
     var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null, backupTimer=null, nextBackup=1;
     function clearBackupTimer(){ if(backupTimer){ clearTimeout(backupTimer); backupTimer=null; } }
     function finish(res){
@@ -717,7 +732,7 @@ function raceHosts(hosts, startHost){
       startNextBackup(0);
     }
     start(0);
-    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, HOST_FALLBACK_DELAY);
+    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, fallbackDelay);
   });
 }
 function loadCoverHost(host, id, suffix, onOk, onFail){
@@ -2050,12 +2065,12 @@ function loadPhotoHost(host, photoId, filename, onOk, onFail){
   });
   return function(){ if(done) return; done=true; cleanup(); try{ ctrl.abort(); }catch(e){} };
 }
-function raceImageHosts(photoId, filename, hosts){
+function raceImageHosts(photoId, filename, hosts, opts){
   return raceHosts(hosts, function(host, hi, ok, fail){
     return loadPhotoHost(host, photoId, filename, function(blob){ noteImageHostOk(host); ok(blob); }, function(err){ noteImageHostFail(host); fail(err); });
-  });
+  }, opts);
 }
-async function fetchPageBlob(photoId, filename){
+async function fetchPageBlob(photoId, filename, fast){
   var memKey=pageMemKey(photoId,filename);
   if(pageBlobMem.has(memKey)) return pageBlobMem.get(memKey);
   var blobKey='page|'+PAGE_CACHE_VER+'|'+memKey;
@@ -2065,12 +2080,14 @@ async function fetchPageBlob(photoId, filename){
   } catch(e){}
   var lastErr=null;
   var retryDelays=[0,500,1200];
+  // 当前阅读页走“首图快速切换”：备用线路更早启动，避免卡在慢线路上等满 1.8 秒
+  var raceOpts=fast?{fallbackDelay:HOST_FAST_FALLBACK_DELAY}:null;
   for(var round=0; round<retryDelays.length; round++){
     if(round>0) await new Promise(function(resolve){ setTimeout(resolve, retryDelays[round]); });
     // 每轮都重新按线路健康度排序：刚失败的线路进入冷却，其他页面直接优先尝试健康线路
     var hosts=orderedImageHosts();
     if(!hosts.length) break;
-    var winner=await raceImageHosts(photoId, filename, hosts);
+    var winner=await raceImageHosts(photoId, filename, hosts, raceOpts);
     if(winner && winner.value){
       setImageHost(winner.host);
       pageBlobMem.set(memKey,winner.value);
@@ -2809,24 +2826,45 @@ function saveCachedTiles(key,decoded){
   } catch(e){}
 }
 function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
-var decodeActive=0, decodeWaitQueue=[], DECODE_CONCURRENCY=2;
-function withDecodeSlot(task){
+var decodeActive=0, decodeNowQueue=[], decodeLazyQueue=[], decodeLazyTimer=null;
+var DECODE_CONCURRENCY=2, DECODE_LAZY_DELAY=90;
+/* 解码调度：当前页任务的解码优先进入解码槽；预读页面只有在解码线程空闲时才占用，且用户正在滑动时继续让位 */
+function withDecodeSlot(task, opts){
+  opts=opts||{};
   return new Promise(function(resolve,reject){
-    function start(){
-      decodeActive++;
-      Promise.resolve().then(task).then(resolve,reject).finally(function(){
-        decodeActive--;
-        var next=decodeWaitQueue.shift();
-        if(next) next();
-      });
-    }
-    if(decodeActive<DECODE_CONCURRENCY) start();
-    else decodeWaitQueue.push(start);
+    var entry={task:task, resolve:resolve, reject:reject, check:opts.check||null};
+    (opts.lazy?decodeLazyQueue:decodeNowQueue).push(entry);
+    pumpDecodeSlots();
   });
+}
+function startDecodeEntry(entry){
+  // 真正开工前再确认一次：页面已经切走或已滑出窗口的任务直接丢弃，不浪费解码 CPU
+  if(entry.check && !entry.check()){ entry.resolve(null); return; }
+  decodeActive++;
+  Promise.resolve().then(entry.task).then(entry.resolve,entry.reject).finally(function(){
+    decodeActive--;
+    pumpDecodeSlots();
+  });
+}
+function scheduleLazyDecode(delay){
+  if(decodeLazyTimer || !decodeLazyQueue.length) return;
+  decodeLazyTimer=setTimeout(function(){ decodeLazyTimer=null; pumpDecodeSlots(); }, delay||DECODE_LAZY_DELAY);
+}
+function pumpDecodeSlots(){
+  while(decodeActive<DECODE_CONCURRENCY && decodeNowQueue.length) startDecodeEntry(decodeNowQueue.shift());
+  if(!decodeLazyQueue.length || decodeActive>=DECODE_CONCURRENCY) return;
+  // 预读解码让位规则：用户正在滑动或有紧急解码在跑时先等一会，空闲后再占用剩余解码槽
+  if((reader && reader.scrolling) || decodeActive>0){ scheduleLazyDecode(); return; }
+  while(decodeActive<DECODE_CONCURRENCY && decodeLazyQueue.length && !decodeNowQueue.length) startDecodeEntry(decodeLazyQueue.shift());
+  if(decodeLazyQueue.length) scheduleLazyDecode(DECODE_LAZY_DELAY*2);
 }
 var PAGE_LOAD_CONCURRENCY=3;
 var READER_WINDOW_BACK=1, READER_WINDOW_AHEAD=4;
 var READER_KEEP_BACK=2, READER_KEEP_AHEAD=7;
+var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
+function readerPageUrgent(r, index){
+  return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
+}
 function ensurePageQueue(r){
   if(!r) return;
   if(!r.pageQueue || r.pageQueueGen!==r.generation){
@@ -2906,12 +2944,20 @@ async function loadPageForReader(r,index,gen){
     if(reader!==r || r.generation!==gen){ revokeDecodedTiles(decoded); return; }
     if(!decoded){
       var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
-      var blob=await fetchPageBlob(pid, filename);
+      var blob=await fetchPageBlob(pid, filename, index===r.pageIdx);
       if(reader!==r || r.generation!==gen){ pageBlobMem.delete(pageMemKey(pid,filename)); return; }
-      // 后台自动排队加载全部页面；每页并发限制为 PAGE_LOAD_CONCURRENCY，解码/编码再限制为 2
+      // 当前页附近的任务优先解码，预读页面等解码线程空闲再占用；切页、滑出窗口或切后台时直接放弃解码
       decoded=await withDecodeSlot(function(){
         if(reader!==r || r.generation!==gen || document.visibilityState==='hidden') return Promise.resolve(null);
         return decodePageToTiles(blob, num, PAGE_TARGET_WIDTH);
+      }, {
+        lazy:!readerPageUrgent(r, index),
+        check:function(){
+          if(reader!==r || r.generation!==gen) return false;
+          if(document.visibilityState==='hidden') return false;
+          if(r.loaded.has(index)) return false;
+          return index>=r.pageIdx-READER_KEEP_BACK && index<=r.pageIdx+READER_KEEP_AHEAD;
+        }
       });
       if(!decoded) return;
     }
