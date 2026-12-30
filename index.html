@@ -660,6 +660,34 @@ function coverCandidates(id){
 function coverHTML(id, cls){
   return '<div class="cover-wrap '+(cls||'')+'"><span>JM'+esc(id)+'</span><img class="cover-img" data-cover-id="'+esc(id)+'" loading="lazy" decoding="async" alt=""></div>';
 }
+/* 封面缓存：Service Worker 缓存已下载封面，再次显示直接命中缓存，每 2 天清理过期封面 */
+var COVER_SW_READY=null;
+function initCoverSW(){
+  if(COVER_SW_READY) return COVER_SW_READY;
+  if(!('serviceWorker' in navigator)){ COVER_SW_READY=Promise.resolve(null); return COVER_SW_READY; }
+  try {
+    COVER_SW_READY=navigator.serviceWorker.register('./sw.js')
+      .then(function(){ return navigator.serviceWorker.ready; })
+      .then(function(reg){ postCoverMessage({type:'CLEAN_COVER_CACHE'},reg); return reg; })
+      .catch(function(){ return null; });
+  } catch(e){ COVER_SW_READY=Promise.resolve(null); }
+  return COVER_SW_READY;
+}
+function postCoverMessage(msg, reg){
+  try {
+    var target=(reg && reg.active)||navigator.serviceWorker.controller;
+    if(target) target.postMessage(msg);
+  } catch(e){}
+}
+function warmCoverCache(url){
+  if(!url) return;
+  initCoverSW().then(function(reg){ if(reg) postCoverMessage({type:'CACHE_COVER',url:url},reg); });
+}
+initCoverSW();
+setInterval(function(){
+  if(!COVER_SW_READY) return;
+  COVER_SW_READY.then(function(reg){ if(reg) postCoverMessage({type:'CLEAN_COVER_CACHE'},reg); });
+}, 2*24*60*60*1000);
 function hydrateCovers(root){
   if(!root) return;
   var imgs=root.querySelectorAll('img.cover-img');
@@ -667,6 +695,7 @@ function hydrateCovers(root){
     (function(img){
       if(img.dataset.hydrated) return; img.dataset.hydrated='1';
       var list=coverCandidates(img.dataset.coverId); var idx=0;
+      img.onload=function(){ warmCoverCache(img.currentSrc||img.src); };
       img.onerror=function(){ if(idx<list.length){ img.src=list[idx++]; } else { img.classList.add('no-img'); img.onerror=null; } };
       if(list.length) img.src=list[idx++];
     })(imgs[k]);
