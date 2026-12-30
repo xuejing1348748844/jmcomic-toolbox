@@ -584,13 +584,63 @@ function setImageHost(host){
   if(imgHosts.length>16) imgHosts.length=16;
   store.set('jm_img_hosts', imgHosts.join('\n'));
 }
-function coverCandidates(id){
-  var list=[];
-  mergedImageHosts().forEach(function(h){ list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'.jpg'); list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'_3x4.jpg'); });
-  return list;
-}
 function coverHTML(id, cls){
   return '<div class="cover-wrap '+(cls||'')+'"><span>JM'+esc(id)+'</span><img class="cover-img" data-cover-id="'+esc(id)+'" loading="lazy" decoding="async" alt=""></div>';
+}
+var coverUrlMem=new Map(), coverLoadMem=new Map();
+function raceCoverRound(id, suffix){
+  return new Promise(function(resolve){
+    var hosts=mergedImageHosts();
+    if(!hosts.length){ resolve(null); return; }
+    var done=false, pending=hosts.length, timers=[], imgs=[];
+    function finish(res){
+      if(done) return;
+      done=true;
+      timers.forEach(function(t){ try{ clearTimeout(t); }catch(e){} });
+      imgs.forEach(function(img){ try{ img.onload=null; img.onerror=null; img.src='data:,'; }catch(e){} });
+      resolve(res);
+    }
+    hosts.forEach(function(host,i){
+      var url='https://'+host+'/media/albums/'+encodeURIComponent(id)+suffix;
+      var settled=false, img=new Image();
+      imgs[i]=img;
+      function fail(){
+        if(done || settled) return;
+        settled=true;
+        pending--;
+        if(pending<=0) finish(null);
+      }
+      img.onload=function(){
+        if(done || settled) return;
+        if(!img.naturalWidth || !img.naturalHeight){ fail(); return; }
+        settled=true;
+        finish({url:url, host:host});
+      };
+      img.onerror=fail;
+      img.src=url;
+      timers[i]=setTimeout(fail, HOST_DOWNLOAD_TIMEOUT);
+    });
+  });
+}
+function loadCoverUrl(id){
+  if(!id) return Promise.reject(new Error('缺少封面 ID'));
+  if(coverUrlMem.has(id)) return Promise.resolve(coverUrlMem.get(id));
+  if(coverLoadMem.has(id)) return coverLoadMem.get(id);
+  var p=(async function(){
+    for(var round=0;round<2;round++){
+      var winner=await raceCoverRound(id, round===0?'.jpg':'_3x4.jpg');
+      if(winner){
+        setImageHost(winner.host);
+        coverUrlMem.set(id,winner.url);
+        warmCoverCache(winner.url);
+        return winner.url;
+      }
+    }
+    throw new Error('封面加载失败');
+  })();
+  coverLoadMem.set(id,p);
+  p.then(function(){ coverLoadMem.delete(id); }, function(){ coverLoadMem.delete(id); });
+  return p;
 }
 /* 封面缓存：Service Worker 缓存已下载封面，再次显示直接命中缓存，每 2 天清理过期封面 */
 var COVER_SW_READY=null;
@@ -626,10 +676,13 @@ function hydrateCovers(root){
   for(var k=0;k<imgs.length;k++){
     (function(img){
       if(img.dataset.hydrated) return; img.dataset.hydrated='1';
-      var list=coverCandidates(img.dataset.coverId); var idx=0;
-      img.onload=function(){ warmCoverCache(img.currentSrc||img.src); };
-      img.onerror=function(){ if(idx<list.length){ img.src=list[idx++]; } else { img.classList.add('no-img'); img.onerror=null; } };
-      if(list.length) img.src=list[idx++];
+      var id=img.dataset.coverId;
+      img.onload=function(){ img.onerror=null; };
+      img.onerror=function(){ coverUrlMem.delete(id); img.classList.add('no-img'); img.onerror=null; };
+      loadCoverUrl(id).then(function(url){
+        if(!img.isConnected) return;
+        img.src=url;
+      }, function(){ img.classList.add('no-img'); });
     })(imgs[k]);
   }
 }
@@ -1198,7 +1251,7 @@ function renderCategory(seq,p){
   setShell('分类筛选');
   catState.cid=String(p.cid||'0'); catState.name=String(p.name||catState.cid);
   var html='<div class="section-title">分类：'+esc(catState.name)+'</div><div class="section-title">时间范围</div>';
-  CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(catState.time===t[1]?'  ✓':'')+'</button>'; });
+  CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'')+'</button>'; });
   html+='<div class="section-title">排序方式</div>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mr\')">最新</button>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mv\')">最多浏览</button>'
@@ -1209,7 +1262,7 @@ function renderCategory(seq,p){
 function refreshCatTimeUI(){
   CAT_TIME_RANGES.forEach(function(t){
     var el=$('catTime_'+t[1]);
-    if(el) el.textContent=t[0]+(catState.time===t[1]?'  ✓':'');
+    if(el) el.textContent=t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'');
   });
 }
 window.pickCatTime=function(t){ catState.time=t; refreshCatTimeUI(); openCategoryList('mv'); };
