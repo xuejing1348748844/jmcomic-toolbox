@@ -1066,8 +1066,6 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="openWeekChoose()">每周必看 / 排行榜</button>'
     +'<button class="tool-btn" onclick="openCategories()">分类浏览</button>'
     +'<button class="tool-btn" onclick="openHotTags()">热门标签</button>'
-    +'<div class="section-title">🎨 主题与外观</div>'
-    +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','dark')))+'）</button>'
     +'<div class="section-title">👤 我的账号</div>'
     +'<button class="tool-btn" onclick="doFavorites()">我的收藏</button>'
     +'<button class="tool-btn" onclick="doFolders()">收藏夹管理</button>'
@@ -1077,6 +1075,8 @@ function renderHome(seq){
     +'<div class="section-title">💬 评论与设置</div>'
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<button class="tool-btn" onclick="openHelp()">下载目录与说明</button>'
+    +'<div class="section-title">🎨 主题与外观</div>'
+    +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','dark')))+'）</button>'
     +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+' · 纯网页版</div>';
 }
 async function doPromptId(){
