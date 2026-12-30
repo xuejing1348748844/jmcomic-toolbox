@@ -1569,6 +1569,21 @@ document.addEventListener('visibilitychange', function(){ if(document.visibility
 /* ----------------------------- 启动 ----------------------------- */
 function boot(){
   $view=$('view'); $headerTitle=$('headerTitle'); $btnBack=$('btnHeaderBack'); $btnHome=$('btnHeaderHome');
+  // 清理旧 Flutter 网页版可能遗留的 Service Worker 与离线缓存，避免继续加载旧版本
+  try {
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.getRegistrations().then(function(rs){
+        rs.forEach(function(r){ try{ if(r.unregister) r.unregister(); }catch(e){} });
+      }).catch(function(){});
+    }
+  } catch(e){}
+  try {
+    if(window.caches && window.caches.keys){
+      window.caches.keys().then(function(keys){
+        keys.forEach(function(k){ try{ window.caches.delete(k); }catch(e){} });
+      }).catch(function(){});
+    }
+  } catch(e){}
   $btnBack.addEventListener('click', goBack);
   $btnHome.addEventListener('click', function(){ nav('/home'); });
   window.addEventListener('hashchange', renderRoute);
