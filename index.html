@@ -609,6 +609,22 @@ function setShell(title, opts){
 function goBack(){
   if(history.length>1) history.back(); else nav('/home');
 }
+var lastDirectoryHash='';
+function rememberDirectoryRoute(r){
+  var paths={'/home':1,'/search':1,'/week':1,'/categories':1,'/category':1,'/hotTags':1,'/list':1,'/folders':1,'/favTags':1};
+  if(!r || !paths[r.path]) return;
+  lastDirectoryHash=location.hash||hrefFor(r.path,r.params);
+  try{ sessionStorage.setItem('jm_last_dir',lastDirectoryHash); }catch(e){}
+}
+function goDirectoryBack(){
+  var dir=lastDirectoryHash;
+  if(!dir){ try{ dir=sessionStorage.getItem('jm_last_dir')||''; }catch(e){} }
+  if(dir && dir.indexOf('#/')===0 && dir.indexOf('#/detail')!==0 && dir.indexOf('#/reader')!==0){
+    if(location.hash===dir) renderRoute(); else location.hash=dir;
+    return;
+  }
+  nav('/home');
+}
 
 document.addEventListener('click', function(e){
   var el=e.target.closest ? e.target.closest('[data-href]') : null;
@@ -678,6 +694,7 @@ async function renderRoute(){
   cleanupReader();
   document.body.classList.remove('reader-mode');
   var r=parseHash();
+  rememberDirectoryRoute(r);
   window.scrollTo(0,0);
   window.currentRoute=r;
   try {
@@ -1659,7 +1676,10 @@ function boot(){
       }).catch(function(){});
     }
   } catch(e){}
-  $btnBack.addEventListener('click', goBack);
+  $btnBack.addEventListener('click', function(){
+    var cur=parseHash();
+    if(cur.path==='/detail') goDirectoryBack(); else goBack();
+  });
   $btnHome.addEventListener('click', function(){ nav('/home'); });
   window.addEventListener('hashchange', renderRoute);
   renderRoute();
