@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0B0F14">
+<meta name="theme-color" content="#071521">
 <script>try{if(localStorage.getItem('jm_theme')==='pink'){document.documentElement.setAttribute('data-theme','pink');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#FFF5F8');}}catch(e){}</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,21 +16,21 @@
 <title>JMComic 工具箱</title>
 <style>
 :root{
-  --bg:#0B0F14; --card:#141C24; --card2:#1B2630; --line:#22303C; --line2:#27404F;
-  --white:#FFFFFF; --cyan:#00E5FF; --yellow:#FFF59D; --pink:#FF69B4; --red:#FF3B30; --gray:#9AA7B4; --cover:#29B6D1;
-  --faint:#6F8494;
-  --header-bg:rgba(11,15,20,.96); --header-line:#1a2630;
-  --input-focus:#2f5d74;
-  --cover-from:#162431; --cover-to:#0f1821; --cover-label:#4c7488;
-  --spinner-track:rgba(0,229,255,.18);
-  --toast-bg:#22303C; --toast-text:#FFFFFF;
-  --modal-mask:rgba(4,8,12,.74);
-  --shadow:rgba(0,0,0,.5);
-  --reader-bar-bg:rgba(20,28,36,.92); --reader-bar-bg2:rgba(20,28,36,.94);
-  --accent-soft:rgba(0,229,255,.12); --accent-soft2:rgba(0,229,255,.22); --accent-soft3:rgba(0,229,255,.08);
-  --sheet-mask:rgba(0,0,0,.58);
-  --reader-overlay:rgba(11,15,20,.94);
-  --tag-line:#1a2630;
+  --bg:#071521; --card:#0D2133; --card2:#123049; --line:#1C405E; --line2:#27597F;
+  --white:#E8F4FF; --cyan:#4CC9F0; --yellow:#8AD8FF; --pink:#5AB8F5; --red:#8FBEE0; --gray:#8FAEC7; --cover:#4CC9F0;
+  --faint:#6F92AD;
+  --header-bg:rgba(7,21,33,.96); --header-line:#153550;
+  --input-focus:#2E6E99;
+  --cover-from:#0F2A3F; --cover-to:#091B2B; --cover-label:#5A8FB5;
+  --spinner-track:rgba(76,201,240,.18);
+  --toast-bg:#14344D; --toast-text:#E8F4FF;
+  --modal-mask:rgba(2,9,16,.74);
+  --shadow:rgba(0,8,16,.55);
+  --reader-bar-bg:rgba(13,33,51,.92); --reader-bar-bg2:rgba(13,33,51,.94);
+  --accent-soft:rgba(76,201,240,.12); --accent-soft2:rgba(76,201,240,.22); --accent-soft3:rgba(76,201,240,.08);
+  --sheet-mask:rgba(3,12,22,.58);
+  --reader-overlay:rgba(7,21,33,.94);
+  --tag-line:#153550;
 }
 :root[data-theme="pink"]{
   --bg:#FFF5F8; --card:#FFEAF1; --card2:#FFDDE8; --line:#F3C6D5; --line2:#EAB0C4;
@@ -75,12 +75,12 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .theme-card.on{border-color:var(--cyan);box-shadow:0 0 0 2px var(--accent-soft);}
 .theme-card:active{background:var(--card2);}
 .theme-preview{flex:none;width:56px;height:56px;border-radius:10px;border:1px solid var(--line2);display:flex;flex-direction:column;justify-content:flex-end;gap:4px;padding:7px;overflow:hidden;}
-.theme-preview.dark{background:#0B0F14;}
+.theme-preview.dark{background:#071521;}
 .theme-preview.pink{background:#FFF5F8;}
 .theme-preview span{display:block;height:6px;border-radius:3px;}
-.theme-preview.dark span:nth-child(1){width:70%;background:#00E5FF;}
-.theme-preview.dark span:nth-child(2){width:90%;background:#22303C;}
-.theme-preview.dark span:nth-child(3){width:50%;background:#9AA7B4;}
+.theme-preview.dark span:nth-child(1){width:70%;background:#4CC9F0;}
+.theme-preview.dark span:nth-child(2){width:90%;background:#1C405E;}
+.theme-preview.dark span:nth-child(3){width:50%;background:#8FAEC7;}
 .theme-preview.pink span:nth-child(1){width:70%;background:#D94F82;}
 .theme-preview.pink span:nth-child(2){width:90%;background:#F3C6D5;}
 .theme-preview.pink span:nth-child(3){width:50%;background:#B98A9B;}
@@ -251,6 +251,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 
 <script id="jmDecodeWorker" type="text/plain">
 /* JM 图片解码 Worker：使用 OffscreenCanvas 完成解密拼条、缩放与 JPEG 编码，主线程只接收结果 */
+var tileCanvasPool=[];
 self.onmessage = async function(ev){
   var d=ev.data||{};
   var id=d.id;
@@ -290,14 +291,16 @@ self.onmessage = async function(ev){
     var parts=Math.max(1,num||1);
     var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
     var scaleOut=outH/sh;
-    var pool=[];
     function acquire(w,h){
-      var c=pool.pop();
+      var c=tileCanvasPool.pop();
       if(!c){ c=new OffscreenCanvas(w,h); }
       else { c.width=w; c.height=h; }
       return c;
     }
-    function release(c){ try{ c.width=1; c.height=1; }catch(e){} pool.push(c); }
+    function release(c){
+      try{ c.width=1; c.height=1; }catch(e){}
+      if(tileCanvasPool.length<4) tileCanvasPool.push(c);
+    }
     async function encodeTile(t){
       var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
       var canvas=acquire(outW,th);
@@ -380,7 +383,7 @@ function applyTheme(t){
   t=normTheme(t);
   document.documentElement.setAttribute('data-theme', t);
   var meta=document.querySelector('meta[name="theme-color"]');
-  if(meta) meta.setAttribute('content', t==='pink'?'#FFF5F8':'#0B0F14');
+  if(meta) meta.setAttribute('content', t==='pink'?'#FFF5F8':'#071521');
 }
 function initTheme(){ applyTheme(store.get('jm_theme','dark')); }
 initTheme();
@@ -640,6 +643,8 @@ function mergedImageHosts(){
 function setImageHost(host){
   var h=normalizeImageHost(host);
   if(!h) return;
+  // 成功域名已在最前时不重复写 localStorage，避免每一页都触发同步存储
+  if(normalizeImageHost(imgHosts[0])===h) return;
   imgHosts=imgHosts.filter(function(x){return normalizeImageHost(x)!==h;}); imgHosts.unshift(h);
   if(imgHosts.length>16) imgHosts.length=16;
   store.set('jm_img_hosts', imgHosts.join('\n'));
@@ -1000,10 +1005,12 @@ function doGuestEnter(){ gateShowForm=false; nav('/home'); }
 function cleanupReader(){
   if(!reader) return;
   try {
-    clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer); clearTimeout(reader.resizeTimer);
+    clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer);
     reader.generation++;
+    reader.zoom=null;
     if(reader.loaded){ reader.loaded.forEach(function(info){ info.urls.forEach(function(u){try{URL.revokeObjectURL(u);}catch(e){}}); }); reader.loaded.clear(); }
     if(reader.pending) reader.pending.clear();
+    pageBlobMem.clear();
   } catch(e){}
   reader=null;
   clearTimeout(readerResizeTimer); readerResizeTimer=null;
@@ -1560,6 +1567,7 @@ function calcScrambleNum(scrambleId, hashAid, filename){
 }
 
 var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000;
+function pageMemKey(photoId, filename){ return String(photoId)+'|'+String(filename); }
 function raceImageHosts(photoId, filename, hosts){
   return new Promise(function(resolve){
     var done=false, pending=hosts.length, entries=[], lastErr=null;
@@ -1616,7 +1624,7 @@ function raceImageHosts(photoId, filename, hosts){
   });
 }
 async function fetchPageBlob(photoId, filename){
-  var memKey=String(photoId)+'|'+String(filename);
+  var memKey=pageMemKey(photoId,filename);
   if(pageBlobMem.has(memKey)) return pageBlobMem.get(memKey);
   var blobKey='page|'+PAGE_CACHE_VER+'|'+memKey;
   try {
@@ -1702,6 +1710,7 @@ async function decodePageToTiles(blob, num, targetWidth){
   }
   return decodePageToTilesMain(blob, num, targetWidth);
 }
+var mainTileCanvasPool=[];
 async function decodePageToTilesMain(blob, num, targetWidth){
   var src=null, sw=0, sh=0, objUrl=null, isBitmap=false;
   // 关键：必须保留原图完整尺寸再按原始像素分条拆解，不能先缩放再解码，否则中低画质下分条边界会错位
@@ -1751,14 +1760,16 @@ async function decodePageToTilesMain(blob, num, targetWidth){
     var parts=Math.max(1,num||1);
     var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
     var scaleOut=outH/sh;
-    var pool=[];
     function acquire(w,h){
-      var c=pool.pop();
+      var c=mainTileCanvasPool.pop();
       if(!c) c=document.createElement('canvas');
       c.width=w; c.height=h;
       return c;
     }
-    function release(c){ try{ c.width=1; c.height=1; }catch(e){} pool.push(c); }
+    function release(c){
+      try{ c.width=1; c.height=1; }catch(e){}
+      if(mainTileCanvasPool.length<4) mainTileCanvasPool.push(c);
+    }
     async function encodeTile(t){
       var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
       var canvas=acquire(outW,th);
@@ -1834,7 +1845,7 @@ async function renderReader(seq, p){
       mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), scrolling:false, zoom:null, suppressClickUntil:0,
-      slots:[], scrollTimer:null, prefetchTimer:null, resizeTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null
+      slots:[], scrollTimer:null, prefetchTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null
     };
     reader=r;
     buildReaderShell(r);
@@ -1865,7 +1876,6 @@ function applyReaderRootClasses(r){
   if(r.zoom && r.zoom.scale>1.01) cls+=' is-zoomed';
   r.root.className=cls;
   r.root.style.setProperty('--reader-width', clampReaderWidth(r.webtoonWidth)+'%');
-  if(r.scrollEl) r.scrollEl.dir='ltr';
 }
 /* 单页图片双指放大：只缩放当前页的图片层，上下工具栏和页码条保持固定不动 */
 var READER_MAX_ZOOM=4;
@@ -2002,19 +2012,20 @@ function onReaderWheel(r, e){
   if(newScale<=1.01) resetReaderZoom(r,true); else applyReaderZoomTransform(r,true);
   r.suppressClickUntil=Date.now()+350;
 }
-function refreshPagedFit(r){
-  if(!r || r.mode==='WEBTOON' || !r.scrollEl || !r.slots) return;
+function fitPagedStack(r, slot, stack, ratio){
+  if(r.fit!=='HEIGHT'){ stack.style.width=''; return; }
+  if(!(ratio>0)) ratio=parseFloat(slot.getAttribute('data-ratio'))||0.7;
   var vh=r.scrollEl.clientHeight||window.innerHeight||600;
   var maxW=r.pagesEl.clientWidth||window.innerWidth||360;
+  stack.style.width=Math.min(maxW,Math.max(1,Math.round(vh*ratio)))+'px';
+}
+function refreshPagedFit(r){
+  if(!r || r.mode==='WEBTOON' || !r.scrollEl || !r.slots) return;
   for(var i=0;i<r.slots.length;i++){
     if(!r.loaded.has(i)) continue;
     var slot=r.slots[i], stack=slot?slot.querySelector('.page-stack'):null; if(!stack) continue;
-    if(r.fit==='HEIGHT'){
-      var ratio=parseFloat(slot.getAttribute('data-ratio'))||0.7;
-      stack.style.width=Math.min(maxW,Math.max(1,Math.round(vh*ratio)))+'px';
-    } else {
-      stack.style.width='';
-    }
+    if(r.fit==='HEIGHT') fitPagedStack(r, slot, stack);
+    else stack.style.width='';
   }
 }
 function buildReaderShell(r){
@@ -2175,19 +2186,24 @@ function renderReaderSlots(r){
   var paged=r.mode!=='WEBTOON';
   var w=r.pagesEl.clientWidth||window.innerWidth||360;
   var estH=Math.max(300,Math.round(w*1.42));
+  var frag=document.createDocumentFragment();
   for(var i=0;i<r.images.length;i++){
     var sec=document.createElement('section');
     sec.className='page-slot'; sec.setAttribute('data-index',String(i));
     sec.style.height=paged?'':estH+'px';
-    sec.innerHTML='<div class="page-placeholder"><span>正在加载第 '+(i+1)+' 页</span></div>';
-    r.pagesEl.appendChild(sec); r.slots.push(sec);
+    var ph=document.createElement('div'); ph.className='page-placeholder';
+    var label=document.createElement('span'); label.textContent='正在加载第 '+(i+1)+' 页';
+    ph.appendChild(label); sec.appendChild(ph);
+    frag.appendChild(sec); r.slots.push(sec);
   }
+  r.pagesEl.appendChild(frag);
   r.loadingChapter=false;
 }
 async function openChapter(r, idx, startPage, initial){
   if(!r || reader!==r) return;
   if(idx<0){ if(!initial) toast('已经是第一话'); return; }
   if(idx>=r.chapters.length){ if(!initial) toast('已经是最后一话'); return; }
+  resetReaderZoom(r,false);
   var gen=++r.generation;
   r.loadingChapter=true;
   r.scrolling=false;
@@ -2283,20 +2299,25 @@ function updateVisiblePage(r){
   if(!r || !r.scrollEl || !r.slots || !r.slots.length) return;
   var best=0;
   if(r.mode!=='WEBTOON'){
-    var vr=r.scrollEl.getBoundingClientRect();
-    var cx=vr.left+vr.width/2, bestDist=1e20;
-    for(var i=0;i<r.slots.length;i++){
-      var rc=r.slots[i].getBoundingClientRect();
-      var d=Math.abs(rc.left+rc.width/2-cx);
-      if(d<bestDist){ bestDist=d; best=i; }
+    var vw=r.scrollEl.clientWidth;
+    if(vw>0){
+      // 单页模式下每页宽度等于滚动容器宽度，直接按 scrollLeft 计算页码，避免每帧遍历测量全部页面
+      best=Math.max(0,Math.min(r.slots.length-1, Math.round(r.scrollEl.scrollLeft/vw)));
+    } else {
+      var vr=r.scrollEl.getBoundingClientRect();
+      var cx=vr.left+vr.width/2, bestDist=1e20;
+      for(var i=0;i<r.slots.length;i++){
+        var rc=r.slots[i].getBoundingClientRect();
+        var d=Math.abs(rc.left+rc.width/2-cx);
+        if(d<bestDist){ bestDist=d; best=i; }
+      }
     }
   } else {
-    var vr2=r.scrollEl.getBoundingClientRect();
-    var probe=vr2.top + vr2.height*0.45;
+    // 条漫使用 offsetTop/offsetHeight（相对 reader-scroll 定位祖先），避免每帧对几十页逐一 getBoundingClientRect
+    var probe=r.scrollEl.scrollTop + (r.scrollEl.clientHeight||window.innerHeight||600)*0.45;
     var bestDist2=1e20;
     for(var j=0;j<r.slots.length;j++){
-      var rc2=r.slots[j].getBoundingClientRect();
-      var top=rc2.top, bottom=rc2.bottom;
+      var top=r.slots[j].offsetTop, bottom=top+r.slots[j].offsetHeight;
       if(probe>=top && probe<bottom){ best=j; break; }
       var d2=Math.min(Math.abs(probe-top),Math.abs(probe-bottom));
       if(d2<bestDist2){ bestDist2=d2; best=j; }
@@ -2437,7 +2458,7 @@ async function loadPageForReader(r,index,gen){
     if(!decoded){
       var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
       var blob=await fetchPageBlob(pid, filename);
-      if(reader!==r || r.generation!==gen) return;
+      if(reader!==r || r.generation!==gen){ pageBlobMem.delete(pageMemKey(pid,filename)); return; }
       // 后台自动排队加载全部页面；每页并发限制为 PAGE_LOAD_CONCURRENCY，解码/编码再限制为 2
       decoded=await withDecodeSlot(function(){
         if(reader!==r || r.generation!==gen) return Promise.resolve(null);
@@ -2454,6 +2475,8 @@ async function loadPageForReader(r,index,gen){
       return;
     }
     await renderPageTiles(r,index,decoded,gen);
+    // 已解码分片落盘后，原始整页 Blob 不再需要常驻内存，避免整章图片同时占用双份内存
+    pageBlobMem.delete(pageMemKey(pid, filename));
     // 图片预解码并挂载完成后再写入分片缓存；往回翻到已加载页面时直接复用内存页面，不再解码
     if(!fromCache && reader===r && r.generation===gen && r.loaded.has(index)){
       saveCachedTiles(cacheKey,decoded);
@@ -2495,11 +2518,7 @@ async function renderPageTiles(r,index,decoded,gen){
   var stack=document.createElement('div'); stack.className='page-stack';
   imgs.forEach(function(im){ stack.appendChild(im); });
   slot.innerHTML=''; slot.appendChild(stack);
-  if(paged && r.fit==='HEIGHT'){
-    var vh=r.scrollEl.clientHeight||window.innerHeight||600;
-    var maxW=r.pagesEl.clientWidth||window.innerWidth||360;
-    stack.style.width=Math.min(maxW,Math.max(1,Math.round(vh*decoded.width/Math.max(1,decoded.height))))+'px';
-  }
+  if(paged) fitPagedStack(r, slot, stack, decoded.width/Math.max(1,decoded.height));
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height});
   if(!paged){
     requestAnimationFrame(function(){
@@ -2519,6 +2538,9 @@ function friendlyPageError(e){
 function showPageLoading(r,index){
   if(!r || !r.slots || !r.slots[index] || r.loaded.has(index)) return;
   var slot=r.slots[index];
+  // 新建章节时所有占位已经是“正在加载第 N 页”，无需批量重建 DOM
+  var currentPh=slot.querySelector('.page-placeholder');
+  if(currentPh && !currentPh.classList.contains('page-error')) return;
   slot.className='page-slot';
   slot.style.aspectRatio='';
   slot.innerHTML='<div class="page-placeholder"><span>正在加载第 '+(index+1)+' 页</span></div>';
