@@ -1225,8 +1225,7 @@ function renderWeek(seq){
   $view.innerHTML='<div class="section-title">每周必看 / 榜单</div>'
     +'<button class="tool-btn" onclick="openWeekList(\'manga\',\'漫画\')">每周必看 · 漫画</button>'
     +'<button class="tool-btn" onclick="openWeekList(\'another\',\'其他\')">每周必看 · 其他</button>'
-    +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类</button>'
-    +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类</button>';
 }
 window.openWeekList=function(type,label){ nav('/list',{type:'week',wtype:type,title:'每周必看（'+label+'）',page:'1'}); };
 window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'本周',title:'人气排行 · 全站分类',page:'1'}); };
