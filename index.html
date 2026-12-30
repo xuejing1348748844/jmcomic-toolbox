@@ -163,7 +163,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .mini-btn{margin-top:4px;padding:8px 16px;border-radius:8px;border:1px solid var(--ny-line);background:var(--ny-canvas);color:var(--ny-accent);font-size:14px;font-weight:600;}
 
 /* floating Nyora chrome */
-.reader-bar{position:absolute;z-index:20;display:flex;align-items:center;gap:12px;transition:opacity .25s ease,visibility .25s,transform .25s ease;}
+.reader-bar{position:absolute;z-index:20;display:flex;align-items:center;gap:12px;transition:opacity .25s ease,visibility .25s,transform .25s ease;touch-action:pan-x pan-y;}
 .reader-bar.top{top:max(10px,env(safe-area-inset-top));left:12px;right:12px;justify-content:space-between;pointer-events:none;}
 .reader-title-group,.reader-actions{pointer-events:auto;display:flex;align-items:center;gap:6px;padding:4px;border-radius:10px;border:1px solid var(--ny-line);background:var(--reader-bar-bg);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);}
 .reader-title-group{min-width:0;padding-right:14px;}
@@ -1997,6 +1997,13 @@ function applyReaderRootClasses(r){
 }
 /* 单页图片双指放大：只缩放当前页的图片层，上下工具栏和页码条保持固定不动 */
 var READER_MAX_ZOOM=4;
+/* 阻止 Safari 原生整页缩放：阅读器内只允许图片区域使用自定义缩放，工具栏等区域不参与缩放 */
+(function(){
+  function blockNativeReaderZoom(e){ if(reader){ try{ e.preventDefault(); }catch(err){} } }
+  ['gesturestart','gesturechange','gestureend'].forEach(function(ev){
+    document.addEventListener(ev, blockNativeReaderZoom, {passive:false});
+  });
+})();
 function getActiveReaderZoomTarget(r){
   if(!r || r.mode==='WEBTOON' || r.loadingChapter) return null;
   var slot=r.slots && r.slots[r.pageIdx];
@@ -2183,6 +2190,18 @@ function buildReaderShell(r){
     r.scrollEl.addEventListener(ev, function(e){ if(reader===r && r.mode!=='WEBTOON') e.preventDefault(); }, {passive:false});
   });
   r.scrollEl.addEventListener('wheel', function(e){ onReaderWheel(r,e); }, {passive:false});
+  function blockNonImageMultiTouch(e){
+    if(reader!==r || !e.touches || e.touches.length<2) return;
+    if(e.target && e.target.closest && e.target.closest('#readerScroll')) return;
+    try{ e.preventDefault(); }catch(err){}
+  }
+  r.root.addEventListener('touchstart', blockNonImageMultiTouch, {passive:false});
+  r.root.addEventListener('touchmove', blockNonImageMultiTouch, {passive:false});
+  r.root.addEventListener('wheel', function(e){
+    if(reader!==r || !e.ctrlKey) return;
+    if(e.target && e.target.closest && e.target.closest('#readerScroll')) return;
+    try{ e.preventDefault(); }catch(err){}
+  }, {passive:false});
   r.pagesEl.addEventListener('click', function(e){
     var btn=e.target.closest ? e.target.closest('.page-error-btn') : null;
     if(btn && reader===r){ var idx=parseInt(btn.getAttribute('data-error-index'),10); if(isFinite(idx)) requestPage(r,idx); }
