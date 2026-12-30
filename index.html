@@ -2338,9 +2338,7 @@ function updateVisiblePage(r){
 function openReaderNextPrompt(r){
   var mask=$('readerSheetMask'), sheet=$('readerSheet');
   if(!mask || !sheet || mask.classList.contains('open')) return;
-  sheet.innerHTML='<div class="ny-sheet-head"><span>下一话</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>'
-    +'<div class="info-card" style="text-align:center;margin-bottom:14px;">是否跳转下一话？</div>'
-    +'<button class="tool-btn pink" style="margin:0;min-height:58px;font-size:18px;font-weight:700;" onclick="readerGoNextChapter()">下一话</button>';
+  sheet.innerHTML='<button class="tool-btn pink" style="margin:0;min-height:60px;font-size:19px;font-weight:700;" onclick="readerGoNextChapter()">下一话</button>';
   mask.classList.add('open');
 }
 function checkReaderEndPrompt(r, target){
