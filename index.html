@@ -71,6 +71,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .tool-btn.pink{color:var(--pink);}
 .tool-btn.red{color:var(--red);}
 .tool-btn:disabled{opacity:.45;}
+.tool-btn.refresh-btn{background:var(--cyan);border-color:var(--cyan);color:var(--bg);font-weight:800;letter-spacing:.5px;box-shadow:0 4px 12px var(--accent-soft2);}
+.tool-btn.refresh-btn:active{background:var(--cyan);filter:brightness(.92);box-shadow:0 2px 6px var(--accent-soft2);}
 .theme-card{display:flex;align-items:center;gap:12px;width:100%;margin:8px 0;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--white);text-align:left;}
 .theme-card.on{border-color:var(--cyan);box-shadow:0 0 0 2px var(--accent-soft);}
 .theme-card:active{background:var(--card2);}
@@ -235,7 +237,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 }
 .reader-overlay{position:absolute;inset:0;z-index:30;background:var(--reader-overlay);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--ny-muted);font-size:14px;line-height:1.5;}
 .reader-overlay .tool-btn{max-width:220px;}
-.profile-line{font-size:15px;line-height:1.5;margin-top:6px;}
 .comment-user{color:var(--pink);font-size:13px;font-weight:600;margin-bottom:4px;}
 .comment-text{color:var(--white);font-size:15px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}
 .tag-item{padding:9px 2px;border-bottom:1px solid var(--tag-line);font-size:15px;color:var(--white);line-height:1.45;}
@@ -905,7 +906,6 @@ var api = {
   favoriteFolder: async function(page, folderId, order){ return await apiGetObj('/favorite',{page:String(page),folder_id:String(folderId),o:order}); },
   trackingList: async function(page){ return await apiPostObj('/album_tracking',{page:String(page)}); },
   watchList: async function(page){ var d=await apiGetData('/watch_list',{page:String(page)}); if(Array.isArray(d)) return {list:d}; return d||{}; },
-  profile: async function(){ return await apiGetObj('/useredit/'+encodeURIComponent(auth.uid),null); },
   daily: async function(){ return await apiGetObj('/daily',{user_id:auth.uid}); },
   dailyCheck: async function(){ var d=await api.daily(); var did=String(d.daily_id||''); if(!did) throw new Error('签到信息缺少 daily_id'); return await apiPostObj('/daily_chk',{user_id:auth.uid,daily_id:did}); },
   comments: async function(aid,page){ return await apiGetObj('/forum',{mode:'all',page:String(page),aid:String(aid)}); },
@@ -1085,13 +1085,12 @@ async function renderRoute(){
       case '/week': renderWeek(seq); break;
       case '/categories': renderCategories(seq); break;
       case '/category': renderCategory(seq, r.params); break;
-      case '/hotTags': renderHotTags(seq); break;
+      case '/hotTags': renderHotTags(seq, r.params); break;
       case '/list': renderList(seq, r.params); break;
       case '/detail': renderDetail(seq, r.params); break;
       case '/reader': renderReader(seq, r.params); break;
       case '/comments': renderComments(seq, r.params); break;
       case '/favTags': renderFavTags(seq); break;
-      case '/profile': renderProfile(seq); break;
       case '/theme': renderTheme(seq); break;
       default: nav('/home'); break;
     }
@@ -1165,7 +1164,6 @@ function renderHome(seq){
     +'<div class="section-title">👤 我的账号与设置</div>'
     +'<button class="tool-btn" onclick="doFavorites()">我的收藏</button>'
     +'<button class="tool-btn" onclick="doHistory()">观看历史</button>'
-    +'<button class="tool-btn" onclick="doProfile()">账号信息</button>'
     +'<button class="tool-btn" onclick="doDailyCheck()">每日签到</button>'
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
@@ -1192,7 +1190,6 @@ window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favor
 window.doFavTags=function(){ requireLogin(function(){ nav('/favTags'); }); };
 window.doTracking=function(){ requireLogin(function(){ nav('/list',{type:'tracking',title:'追更列表',page:'1'}); }); };
 window.doHistory=function(){ requireLogin(function(){ nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
-window.doProfile=function(){ requireLogin(function(){ nav('/profile'); }); };
 window.doDailyCheck=function(){
   requireLogin(async function(){
     try {
@@ -1353,22 +1350,33 @@ async function fetchTagCloud(force){
   return out;
 }
 window.refreshHotTags=function(){ hotTagForce=true; renderRoute(); };
-async function renderHotTags(seq){
+async function renderHotTags(seq,p){
   setShell('热门标签');
   $view.innerHTML=loadingHTML('正在加载热门标签');
   var force=hotTagForce; hotTagForce=false;
   try {
     var tags=await fetchTagCloud(force);
     if(isStale(seq)) return;
+    var valid=[];
+    tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') valid.push(t); });
+    var pageSize=20;
+    var totalPages=Math.max(1,Math.ceil(valid.length/pageSize));
+    var page=Math.min(totalPages,Math.max(1,parseInt((p&&p.page)||'1',10)||1));
+    var start=(page-1)*pageSize;
     var html='<div class="section-title">热门标签</div>';
-    if(!tags.length) html+='<div class="empty-box">暂无热门标签</div>';
-    tags.forEach(function(t){
-      if(t===null||t===undefined||String(t)==='') return;
+    if(!valid.length) html+='<div class="empty-box">暂无热门标签</div>';
+    valid.slice(start,start+pageSize).forEach(function(t){
       var title='标签搜索 · '+t;
       var href=hrefFor('/list',{type:'search',tag:'3',q:String(t),title:title,page:'1'});
       html+='<button class="tool-btn" data-href="'+esc(href)+'"># '+esc(t)+'</button>';
     });
-    html+='<button class="tool-btn" onclick="refreshHotTags()">刷新</button>';
+    if(totalPages>1){
+      html+='<div class="two-col">';
+      if(page>1) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/hotTags',{page:String(page-1)}))+'">上一页</button>';
+      if(page<totalPages) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/hotTags',{page:String(page+1)}))+'">下一页</button>';
+      html+='</div>'+pagerJumpHTML('/hotTags',{page:String(page)},totalPages);
+    }
+    html+='<button class="tool-btn refresh-btn" onclick="refreshHotTags()">↻ 刷新</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
@@ -1414,7 +1422,7 @@ async function renderList(seq,p){
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
       html+='</div>'+pagerJumpHTML('/list', p);
     }
-    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button>';
+    html+='<button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
     $view.innerHTML=html;
     hydrateCovers($view);
   } catch(e){
@@ -1508,7 +1516,7 @@ async function renderFavTags(seq){
     var html='<div class="section-title">收藏标签</div>';
     if(!tags.length) html+='<div class="empty-box">暂无收藏标签</div>';
     tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') html+='<div class="tag-item">• '+esc(t)+'</div>'; });
-    html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn" onclick="renderRoute()">刷新</button>';
+    html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
@@ -1520,18 +1528,6 @@ window.doFavTagAction=async function(action){
   var text=await promptModal(title,'多个标签用逗号分隔'); if(text===null||text==='') return;
   try { await api.updateFavoriteTags(action,text); toast(action==='add'?'标签已添加':'标签已移除'); renderRoute(); } catch(e){ toast('操作失败：'+e.message); }
 };
-async function renderProfile(seq){
-  setShell('账号信息');
-  $view.innerHTML=loadingHTML('正在加载账号信息');
-  var prof={};
-  try { prof=await api.profile(); } catch(e){ prof={}; }
-  if(isStale(seq)) return;
-  var fields=[['nickName','昵称'],['gender','性别'],['birthday','生日'],['country','国家'],['city','城市'],['occupation','职业'],['company','公司'],['school','学校'],['website','网站'],['aboutMe','简介'],['level_name','等级'],['coin','金币'],['exp','经验']];
-  var html='<div class="section-title">账号信息</div><div class="info-card"><div class="profile-line">用户名: '+esc(auth.username||'')+'</div><div class="profile-line">用户ID: '+esc(auth.uid||'')+'</div>';
-  fields.forEach(function(f){ var v=prof&&prof[f[0]]; var sv=String(v===undefined||v===null?'':v); if(sv && sv!=='null' && sv!=='0000-00-00') html+='<div class="profile-line">'+esc(f[1])+': '+esc(sv)+'</div>'; });
-  html+='</div><button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
-  $view.innerHTML=html;
-}
 async function renderComments(seq,p){
   var aid=String(p.aid||''); var page=parseInt(p.page||'1',10)||1;
   setShell('评论');
@@ -1550,7 +1546,7 @@ async function renderComments(seq,p){
       if(list.length>=20) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
       html+='</div>'+pagerJumpHTML('/comments',{aid:aid},total>0?Math.max(1,Math.ceil(total/20)):0);
     }
-    html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
