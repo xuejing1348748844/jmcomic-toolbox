@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231015758">
+<meta name="app-version" content="20261231072145">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -366,7 +366,7 @@ initTheme();
 })();
 
 /* 本地持久缓存：IndexedDB 存原图与已处理分片，localStorage 存详情/章节元数据，继续阅读无需重新联网和解码 */
-var PAGE_CACHE_VER='v3';
+var PAGE_CACHE_VER='v4';
 var pageBlobMem=new Map();
 var idbPromise=null;
 function idbOpen(){
@@ -406,6 +406,61 @@ function idbPut(storeName,key,val){
         tx.onerror=function(){ reject(tx.error); };
         tx.onabort=function(){ reject(tx.error); };
       } catch(e){ reject(e); }
+    });
+  });
+}
+/* 分片缓存的容量管理：按条数与总字节双阈值做 LRU 淘汰，长期使用不会把 IndexedDB 撑满导致读写变慢 */
+var PAGE_CACHE_MAX_ENTRIES=520, PAGE_CACHE_MAX_BYTES=220*1024*1024, PAGE_CACHE_INDEX_KEY='tiles_index|'+PAGE_CACHE_VER;
+var pageCacheIndex=null, pageCacheIndexTimer=0, pageCacheBytes=0;
+function pageCacheLoadIndex(){
+  if(pageCacheIndex) return Promise.resolve(pageCacheIndex);
+  return idbGet('json',PAGE_CACHE_INDEX_KEY).then(function(rec){
+    var arr=(rec && Array.isArray(rec.entries))?rec.entries:[];
+    var out=[], bytes=0;
+    for(var i=0;i<arr.length;i++){ var e=arr[i]; if(e&&e.k){ out.push(e); bytes+=e.sz||0; } }
+    pageCacheIndex=out; pageCacheBytes=bytes;
+    return out;
+  }).catch(function(){ pageCacheIndex=[]; pageCacheBytes=0; return pageCacheIndex; });
+}
+function pageCacheFlushIndex(){
+  if(pageCacheIndexTimer) clearTimeout(pageCacheIndexTimer);
+  pageCacheIndexTimer=setTimeout(function(){
+    pageCacheIndexTimer=0;
+    if(!pageCacheIndex) return;
+    idbPut('json',PAGE_CACHE_INDEX_KEY,{entries:pageCacheIndex}).catch(function(){});
+  },1200);
+}
+function pageCacheTouch(key,size){
+  if(!pageCacheIndex){ pageCacheLoadIndex().then(function(){ pageCacheTouch(key,size); }).catch(function(){}); return; }
+  var now=Date.now(), hit=-1;
+  for(var i=0;i<pageCacheIndex.length;i++){ if(pageCacheIndex[i].k===key){ hit=i; break; } }
+  if(hit>=0){
+    pageCacheBytes-=pageCacheIndex[hit].sz||0;
+    pageCacheIndex[hit].sz=size||pageCacheIndex[hit].sz||0; pageCacheIndex[hit].at=now;
+    pageCacheBytes+=pageCacheIndex[hit].sz||0;
+    var ent=pageCacheIndex.splice(hit,1)[0]; pageCacheIndex.push(ent);
+  } else {
+    pageCacheIndex.push({k:key,sz:size||0,at:now});
+    pageCacheBytes+=size||0;
+  }
+  // 条数上限直接生效；字节上限保留至少 24 条（当前章节附近）避免刚看的页也被清掉
+  while(pageCacheIndex.length>PAGE_CACHE_MAX_ENTRIES || (pageCacheBytes>PAGE_CACHE_MAX_BYTES && pageCacheIndex.length>24)){
+    var old=pageCacheIndex.shift();
+    pageCacheBytes-=old.sz||0;
+    idbDelete('blobs',old.k).catch(function(){});
+  }
+  pageCacheFlushIndex();
+}
+function idbDelete(storeName,key){
+  return idbOpen().then(function(db){
+    return new Promise(function(resolve){
+      try {
+        var tx=db.transaction(storeName,'readwrite');
+        tx.objectStore(storeName).delete(key);
+        tx.oncomplete=function(){ resolve(true); };
+        tx.onerror=function(){ resolve(false); };
+        tx.onabort=function(){ resolve(false); };
+      } catch(e){ resolve(false); }
     });
   });
 }
@@ -882,43 +937,118 @@ function signedHeaders(ts, secret, withAuth){
 function makeApiError(msg, noRetry){
   var e=new Error(msg); e.noRetry=!!noRetry; return e;
 }
-async function apiRequest(path, opts){
-  opts = opts || {};
+var API_TIMEOUT=8000; /* 单个域名接口超时：超时太长时弱网会连续白等四个域名，8s 足够换线路 */
+var apiHostHealth={};
+function noteApiFail(base){
+  var rec=apiHostHealth[base]||{fails:0,until:0};
+  rec.fails=Math.min(5,(rec.fails||0)+1);
+  rec.until=Date.now()+Math.min(30000,4000*Math.pow(2,rec.fails-1));
+  apiHostHealth[base]=rec;
+}
+function noteApiOk(base){ if(apiHostHealth[base]) delete apiHostHealth[base]; }
+/* 成功的线路提到列表首位：下次优先使用，省掉一次试探 */
+function promoteDomain(base){
+  if(!base || domains[0]===base) return;
+  domains=domains.filter(function(d){return d!==base;}); domains.unshift(base);
+  store.set('jm_domains',domains.join('\n'));
+}
+function orderedApiHosts(){
+  var now=Date.now(), healthy=[], cooling=[];
+  domains.forEach(function(d){ var rec=apiHostHealth[d]; if(rec && rec.until>now) cooling.push(d); else { if(rec) delete apiHostHealth[d]; healthy.push(d); } });
+  return healthy.concat(cooling);
+}
+/* 单域名尝试：签名、超时、解密、状态码判定都在这里，成功即返回解析后的信封 */
+async function apiTryHost(base, path, opts, ctrl){
   var params = opts.params || null, form = opts.form || null;
   var secret = opts.secret || TOKEN_SECRET, withAuth = opts.withAuth !== false;
-  var lastErr = null; var tried = domains.slice();
-  for(var i=0;i<tried.length;i++){
-    var base=tried[i];
-    var ts=Math.floor(Date.now()/1000);
-    var url=base+path;
-    if(params){ var q=encQuery(params); if(q) url+='?'+q; }
-    var headers = signedHeaders(ts, secret, withAuth && path!=='/login');
-    var method='GET', body=null;
-    if(form){ method='POST'; headers['Content-Type']='application/x-www-form-urlencoded'; body=encForm(form); }
-    var ctrl = new AbortController(); var timer=setTimeout(function(){ try{ctrl.abort();}catch(e){} }, 22000);
+  var ts=Math.floor(Date.now()/1000);
+  var url=base+path;
+  if(params){ var q=encQuery(params); if(q) url+='?'+q; }
+  var headers = signedHeaders(ts, secret, withAuth && path!=='/login');
+  var method='GET', body=null;
+  if(form){ method='POST'; headers['Content-Type']='application/x-www-form-urlencoded'; body=encForm(form); }
+  var ac = ctrl || new AbortController();
+  var timer=setTimeout(function(){ try{ac.abort();}catch(e){} }, API_TIMEOUT);
+  try {
+    var resp = await fetch(url, { method: method, headers: headers, body: body, signal: ac.signal, credentials:'omit', cache:'no-store' });
+    if(resp.status>=500) throw new Error('服务器异常 HTTP '+resp.status);
+    if(resp.status===404) throw makeApiError('未找到资源 (404)', true);
+    if(!resp.ok) throw new Error('请求失败 HTTP '+resp.status);
+    var text=await resp.text();
+    var map;
+    try { map=JSON.parse(text); } catch(e){ throw new Error('服务器返回格式异常'); }
+    if(!map || typeof map!=='object' || Array.isArray(map)) throw new Error('服务器返回格式异常');
+    if(typeof map.data==='string' && map.data.length>0){
+      try { map.data=JSON.parse(decodeResp(map.data, ts, DATA_SECRET)); } catch(e){ throw new Error('响应解密失败：'+((e&&e.message)||e)); }
+    }
+    var cnum = map.code===undefined ? 200 : parseInt(map.code,10); if(!isFinite(cnum)) cnum=200;
+    if(cnum===401){ logoutState(false); throw makeApiError('登录状态已失效，请重新登录', true); }
+    if(cnum!==200){ var msg=map.msg||map.message||('请求失败 code='+cnum); throw makeApiError(String(msg), true); }
+    clearTimeout(timer);
+    noteApiOk(base);
+    return map;
+  } catch(e){
+    clearTimeout(timer);
+    // 业务错误（密码错误、401 等）不是线路故障，不参与健康度降权
+    if(!(e && e.noRetry)) noteApiFail(base);
+    throw e;
+  }
+}
+/* 对冲请求：先打首选线路，超过 API_HEDGE_DELAY 还没回来才同时补发第二条线路。
+   正常网络下仍然只发一个请求（不会重复拉取、不会让业务接口被并发两次），线路抽风时又能秒级切走 */
+var API_HEDGE_DELAY=700;
+function apiHedge(hosts, path, opts){
+  return new Promise(function(resolve, reject){
+    var settled=false, pending=0, lastErr=null, ctrls=[], hedgeTimer=null;
+    function finishErr(e){
+      lastErr=e;
+      if(--pending<=0 && !settled){ settled=true; clearTimeout(hedgeTimer); reject(lastErr); }
+    }
+    function attempt(base){
+      var ctrl=new AbortController(); ctrls.push(ctrl); pending++;
+      apiTryHost(base, path, opts, ctrl).then(function(map){
+        if(settled) return;
+        settled=true; clearTimeout(hedgeTimer);
+        ctrls.forEach(function(c){ try{ c.abort(); }catch(e){} });
+        resolve({ map: map, base: base });
+      }).catch(function(e){ if(!settled) finishErr(e); });
+    }
+    attempt(hosts[0]);
+    if(hosts.length>1){
+      hedgeTimer=setTimeout(function(){
+        if(settled) return;
+        attempt(hosts[1]);
+      }, API_HEDGE_DELAY);
+    }
+  });
+}
+async function apiRequest(path, opts){
+  opts = opts || {};
+  var tried = orderedApiHosts();
+  if(!tried.length) throw new Error('网络请求失败：无可用域名');
+  var lastErr=null;
+  // 写操作（登录/收藏/评论等 POST）不做对冲：可能重复提交副作用，也不该把凭据同时发到两条线路
+  if(!opts.form){
     try {
-      var resp = await fetch(url, { method: method, headers: headers, body: body, signal: ctrl.signal, credentials:'omit', cache:'no-store' });
-      if(resp.status>=500) throw new Error('服务器异常 HTTP '+resp.status);
-      if(resp.status===404) throw makeApiError('未找到资源 (404)', true);
-      if(!resp.ok) throw new Error('请求失败 HTTP '+resp.status);
-      var text=await resp.text();
-      var map;
-      try { map=JSON.parse(text); } catch(e){ throw new Error('服务器返回格式异常'); }
-      if(!map || typeof map!=='object' || Array.isArray(map)) throw new Error('服务器返回格式异常');
-      if(typeof map.data==='string' && map.data.length>0){
-        try { map.data=JSON.parse(decodeResp(map.data, ts, DATA_SECRET)); } catch(e){ throw new Error('响应解密失败：'+((e&&e.message)||e)); }
-      }
-      var cnum = map.code===undefined ? 200 : parseInt(map.code,10); if(!isFinite(cnum)) cnum=200;
-      if(cnum===401){ logoutState(false); throw makeApiError('登录状态已失效，请重新登录', true); }
-      if(cnum!==200){ var msg=map.msg||map.message||('请求失败 code='+cnum); throw makeApiError(String(msg), true); }
-      if(domains[0]!==base){ domains=domains.filter(function(d){return d!==base;}); domains.unshift(base); store.set('jm_domains',domains.join('\n')); }
-      clearTimeout(timer);
-      return map;
+      var won = await apiHedge(tried, path, opts);
+      promoteDomain(won.base);
+      return won.map;
     } catch(e){
-      clearTimeout(timer);
       lastErr=e;
       if(e && e.noRetry) throw e;
-      if(String(e&&e.message||'').indexOf('404')>=0) throw e;
+      if(String((e&&e.message)||'').indexOf('404')>=0) throw e;
+    }
+  }
+  for(var i=(opts.form?0:2);i<tried.length;i++){
+    var base=tried[i];
+    try {
+      var map=await apiTryHost(base, path, opts);
+      promoteDomain(base);
+      return map;
+    } catch(e){
+      lastErr=e;
+      if(e && e.noRetry) throw e;
+      if(String((e&&e.message)||'').indexOf('404')>=0) throw e;
     }
   }
   throw new Error('网络请求失败：'+((lastErr&&lastErr.message)||'无可用域名'));
@@ -1403,6 +1533,11 @@ function loginFormHTML(prefix, switching, submitFn){
 }
 function renderGate(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
+  // 本地已有登录态时先用缓存信息渲染门禁，接口初始化在后台继续；弱网或线路抽风也不必干等白屏
+  if(!gateReady && auth.jwt){
+    $view.innerHTML='<div class="section-title">登录账号</div><div class="info-card"><div style="font-size:15px;">当前账号：'+esc(auth.username||'')+'</div><div class="gray-text small mt6">正在后台校验线路，可直接点击“进入”。</div></div><button class="tool-btn" onclick="doEnterHome()">进入</button><button class="tool-btn" onclick="doSwitchAccount()">切换账号</button>';
+    return;
+  }
   if(!gateReady){
     $view.innerHTML=loadingHTML('正在初始化','请稍候，正在准备工具箱环境…')+'<button class="tool-btn yellow" onclick="skipPreloadEnter()">无账号进入</button>';
     return;
@@ -2236,7 +2371,7 @@ function decodeInWorker(blob,num,targetWidth){
     var waiter={resolve:resolve,reject:reject,timer:null};
     waiter.timer=setTimeout(function(){
       if(decodeWaiters[id]){ delete decodeWaiters[id]; failDecodeWorker(new Error('worker timeout')); }
-    }, 45000);
+    }, 15000);
     decodeWaiters[id]=waiter;
     try { w.postMessage({id:id, blob:blob, num:num, targetWidth:targetWidth, mime:blob.type||''}); }
     catch(e){ delete decodeWaiters[id]; clearTimeout(waiter.timer); reject(e); }
@@ -2315,6 +2450,8 @@ async function decodePageToTilesMain(blob, num, targetWidth){
 }
 async function renderReader(seq, p){
   var albumId=String(p.id||'');
+  // 打开阅读器时就把图片线路的 DNS/TLS 预热起来：章节请求返回时连接已经可用，首图省一次握手
+  try { orderedImageHosts().slice(0,4).forEach(warmImageHost); } catch(e){}
   document.body.classList.add('reader-mode');
   $view.innerHTML='<div class="reader-root"><div class="reader-overlay"><div class="spinner"></div><div>正在打开阅读</div></div></div>';
   var album;
@@ -2555,17 +2692,6 @@ function nextChapterBtnHTML(extraClass){
 /* 模糊预览：每页只留约 1~3KB 的极小缩略图，回收后先用它顶住画面，加载完成再换成清晰图 */
 var pagePreviewMem=new Map(), PAGE_PREVIEW_MAX=240;
 function pagePreviewKey(pid,filename){ return pid+'|'+filename; }
-function makePagePreview(img){
-  try {
-    var nw=img.naturalWidth||0, nh=img.naturalHeight||0;
-    if(!nw || !nh) return null;
-    var w=28, h=Math.max(1,Math.round(w*nh/nw));
-    var c=document.createElement('canvas'); c.width=w; c.height=h;
-    var x=c.getContext('2d'); if(!x) return null;
-    x.drawImage(img,0,0,w,h);
-    return c.toDataURL('image/jpeg',0.5);
-  } catch(e){ return null; }
-}
 function rememberPagePreview(key,url){
   if(!key || !url) return;
   pagePreviewMem.set(key,url);
@@ -2603,9 +2729,12 @@ function recycleLoadedPages(r){
   if(!r || !r.loaded || !r.loaded.size || !r.images || !r.images.length) return;
   var lo=r.pageIdx-READER_KEEP_BACK, hi=r.pageIdx+READER_KEEP_AHEAD;
   var remove=[], holdYoung=false;
-  // 视口内（含上下各留一点）的页绝不卸载：页面页码在快速滑动时可能滞后一帧，靠几何兜底避免把正在看的页清掉
+  // 几何兜底只在条漫（纵向）模式生效：单页模式是横向 scroll-snap 轨道，所有槽的 offsetTop 都是 0，
+  // 用它判定会把每一页都当成“在视口内”，超出窗口的页就永远回收不掉（内存线性上涨）
+  var webtoon=r.mode==='WEBTOON';
   var vpTop=r.scrollEl?r.scrollEl.scrollTop:0, vpBot=vpTop+(r.scrollEl?r.scrollEl.clientHeight:0)+80;
   function inViewport(idx){
+    if(!webtoon) return false;
     var s=r.slots && r.slots[idx];
     if(!s) return false;
     var t=s.offsetTop, b=t+s.offsetHeight;
@@ -2690,6 +2819,7 @@ async function openChapter(r, idx, startPage, initial){
   if(idx<0){ if(!initial) toast('已经是第一话'); return; }
   if(idx>=r.chapters.length){ if(!initial) toast('已经是最后一话'); return; }
   var gen=++r.generation;
+  try { orderedImageHosts().slice(0,4).forEach(warmImageHost); } catch(e){}
   flushProgress();
   r.loadingChapter=true;
   r.scrolling=false;
@@ -2879,13 +3009,15 @@ function maybeAutoHideReaderControls(r, target){
 function onReaderScroll(){
   var r=reader; if(!r || !r.scrollEl) return;
   // 记录滑动速度（px/s，做平滑），用于快速滑动时自适应提高取图并发
-  var nowTs=Date.now(), topNow=Number(r.scrollEl.scrollTop)||0;
+  var nowTs=Date.now(), topNow=Number(r.scrollEl.scrollTop)||0, leftNow=Number(r.scrollEl.scrollLeft)||0;
+  var paged=r.mode!=='WEBTOON';
+  var posNow=paged?leftNow:topNow, posPrev=paged?(r.speedLeft||0):(r.speedTop||0);
   if(r.speedTs && nowTs>r.speedTs){
-    var inst=Math.abs(topNow-(r.speedTop||0))/(nowTs-r.speedTs)*1000;
+    var inst=Math.abs(posNow-posPrev)/(nowTs-r.speedTs)*1000;
     r.scrollSpeed=(r.scrollSpeed||0)*0.55+inst*0.45;
     if(inst>4000) r.scrollSpeed=inst;
   }
-  r.speedTs=nowTs; r.speedTop=topNow;
+  r.speedTs=nowTs; r.speedTop=topNow; r.speedLeft=leftNow;
   maybeAutoHideReaderControls(r, r.scrollEl);
   if(r.loadingChapter) return;
   r.scrolling=true;
@@ -2907,7 +3039,7 @@ function releasePageHolds(r){
 }
 function onReaderIdle(r){
   if(reader!==r || r.loadingChapter || r.scrolling) return;
-  r.scrollSpeed=0; r.speedTs=0;
+  r.scrollSpeed=0; r.speedTs=0; r.speedLeft=0;
   releasePageHolds(r);
   if(!r.images.length) return;
   updateVisiblePage(r);
@@ -2919,6 +3051,7 @@ async function loadCachedTiles(key){
   try {
     var rec=await idbGet('blobs',key);
     if(rec && rec.tiles && rec.tiles.length){
+      pageCacheTouch(key,0);
       return { width:rec.w, height:rec.h, previewUrl:rec.previewBlob?URL.createObjectURL(rec.previewBlob):'',
         preview:rec.preview||'', tiles:rec.tiles.map(function(t){
         return {url:URL.createObjectURL(t.blob), width:t.width, height:t.height};
@@ -2931,7 +3064,10 @@ function saveCachedTiles(key,decoded){
   try {
     var rec={ w:decoded.width, h:decoded.height, previewBlob:decoded.previewBlob||null,
       tiles:decoded.tiles.map(function(t){ return {blob:t.blob, width:t.width, height:t.height}; }) };
-    for(var i=0;i<rec.tiles.length;i++){ if(!rec.tiles[i].blob) return; }
+    var bytes=0;
+    for(var i=0;i<rec.tiles.length;i++){ if(!rec.tiles[i].blob) return; bytes+=rec.tiles[i].blob.size||0; }
+    if(rec.previewBlob) bytes+=rec.previewBlob.size||0;
+    pageCacheTouch(key,bytes);
     idbPut('blobs',key,rec).catch(function(){});
   } catch(e){}
 }
@@ -3065,7 +3201,6 @@ async function loadPageForReader(r,index,gen){
     // 优先直接读取上次已解码/已拼接好的分片缓存，命中后跳过下载和解码
     var decoded=await loadCachedTiles(cacheKey);
     var fromCache=!!decoded;
-    if(decoded && decoded.preview) rememberPagePreview(pagePreviewKey(pid,filename), decoded.preview);
     if(pageAbandoned(r,gen)){ revokeDecodedTiles(decoded); return; }
     if(!decoded){
       var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
@@ -3086,7 +3221,8 @@ async function loadPageForReader(r,index,gen){
       });
       if(!decoded) return;
     }
-    if(decoded && decoded.previewUrl) rememberPagePreview(pagePreviewKey(pid,filename), decoded.previewUrl);
+    // 预览图统一在这里登记一次：缓存命中与现解码两条路径都走这里，避免重复写同一张预览
+    if(decoded && (decoded.previewUrl || decoded.preview)) rememberPagePreview(pagePreviewKey(pid,filename), decoded.previewUrl || decoded.preview);
     if(pageAbandoned(r,gen,index)){ revokeDecodedTiles(decoded); return; }
     await renderPageTiles(r,index,decoded,gen);
     // 已解码分片落盘后，原始整页 Blob 不再需要常驻内存，避免整章图片同时占用双份内存
@@ -3284,6 +3420,15 @@ function initAppUpdateWatch(){
   });
 }
 /* ----------------------------- 启动 ----------------------------- */
+/* 只读诊断钩子：自动化测试与线上排障用，不参与任何业务逻辑 */
+window.__jmDiag=function(){
+  var r=reader;
+  return {
+    mode:r?r.mode:null, pageIdx:r?r.pageIdx:-1, scrollSpeed:r?Math.round(r.scrollSpeed||0):0,
+    loaded:r&&r.loaded?r.loaded.size:0, total:r&&r.images?r.images.length:0,
+    cacheEntries:pageCacheIndex?pageCacheIndex.length:-1, cacheBytes:pageCacheBytes||0
+  };
+};
 function boot(){
   try { if('scrollRestoration' in history) history.scrollRestoration='manual'; } catch(e){}
   $view=$('view'); $headerTitle=$('headerTitle'); $btnBack=$('btnHeaderBack'); $btnHome=$('btnHeaderHome');
