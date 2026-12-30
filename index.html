@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#071521">
-<script>try{if(localStorage.getItem('jm_theme')==='pink'){document.documentElement.setAttribute('data-theme','pink');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#FFF5F8');}}catch(e){}</script>
+<meta name="theme-color" content="#FFF5F8">
+<script>try{if(localStorage.getItem('jm_theme')==='dark'){document.documentElement.setAttribute('data-theme','dark');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content','#071521');}}catch(e){}</script>
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,24 +15,7 @@
 <link rel="manifest" href="manifest.json">
 <title>JMComic 工具箱</title>
 <style>
-:root{
-  --bg:#071521; --card:#0D2133; --card2:#123049; --line:#1C405E; --line2:#27597F;
-  --white:#E8F4FF; --cyan:#4CC9F0; --yellow:#8AD8FF; --pink:#5AB8F5; --red:#8FBEE0; --gray:#8FAEC7; --cover:#4CC9F0;
-  --faint:#6F92AD;
-  --header-bg:rgba(7,21,33,.96); --header-line:#153550;
-  --input-focus:#2E6E99;
-  --cover-from:#0F2A3F; --cover-to:#091B2B; --cover-label:#5A8FB5;
-  --spinner-track:rgba(76,201,240,.18);
-  --toast-bg:#14344D; --toast-text:#E8F4FF;
-  --modal-mask:rgba(2,9,16,.74);
-  --shadow:rgba(0,8,16,.55);
-  --reader-bar-bg:rgba(13,33,51,.92); --reader-bar-bg2:rgba(13,33,51,.94);
-  --accent-soft:rgba(76,201,240,.12); --accent-soft2:rgba(76,201,240,.22); --accent-soft3:rgba(76,201,240,.08);
-  --sheet-mask:rgba(3,12,22,.58);
-  --reader-overlay:rgba(7,21,33,.94);
-  --tag-line:#153550;
-}
-:root[data-theme="pink"]{
+:root, :root[data-theme="pink"]{
   --bg:#FFF5F8; --card:#FFEAF1; --card2:#FFDDE8; --line:#F3C6D5; --line2:#EAB0C4;
   --white:#4A2C38; --cyan:#D94F82; --yellow:#C23B6E; --pink:#E85D9A; --red:#D9384A; --gray:#9A6B7D; --cover:#F0A8C0;
   --faint:#B98A9B;
@@ -48,6 +31,23 @@
   --sheet-mask:rgba(80,30,50,.38);
   --reader-overlay:rgba(255,245,248,.94);
   --tag-line:#F3D2DE;
+}
+:root[data-theme="dark"]{
+  --bg:#071521; --card:#0D2133; --card2:#123049; --line:#1C405E; --line2:#27597F;
+  --white:#E8F4FF; --cyan:#4CC9F0; --yellow:#8AD8FF; --pink:#5AB8F5; --red:#8FBEE0; --gray:#8FAEC7; --cover:#4CC9F0;
+  --faint:#6F92AD;
+  --header-bg:rgba(7,21,33,.96); --header-line:#153550;
+  --input-focus:#2E6E99;
+  --cover-from:#0F2A3F; --cover-to:#091B2B; --cover-label:#5A8FB5;
+  --spinner-track:rgba(76,201,240,.18);
+  --toast-bg:#14344D; --toast-text:#E8F4FF;
+  --modal-mask:rgba(2,9,16,.74);
+  --shadow:rgba(0,8,16,.55);
+  --reader-bar-bg:rgba(13,33,51,.92); --reader-bar-bg2:rgba(13,33,51,.94);
+  --accent-soft:rgba(76,201,240,.12); --accent-soft2:rgba(76,201,240,.22); --accent-soft3:rgba(76,201,240,.08);
+  --sheet-mask:rgba(3,12,22,.58);
+  --reader-overlay:rgba(7,21,33,.94);
+  --tag-line:#153550;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--white);font-family:"Heiti SC","SimHei","黑体","STHeiti","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%;overscroll-behavior-y:none;}
@@ -101,6 +101,9 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .row>*{min-width:0;}
 .two-col{display:flex;gap:8px;}
 .two-col>*{flex:1;}
+.pager-jump{display:flex;gap:8px;align-items:center;margin:6px 0;}
+.pager-jump .pager-input{flex:1;min-width:0;height:46px;padding:0 12px;text-align:center;}
+.pager-jump .pager-go{flex:none;width:96px;margin:0;}
 .kv{display:flex;align-items:flex-start;gap:0;margin-bottom:4px;font-size:14.5px;line-height:1.5;}
 .kv .k{color:var(--white);white-space:nowrap;flex:none;}
 .kv .v{color:var(--white);flex:1;word-break:break-word;white-space:pre-wrap;}
@@ -375,17 +378,17 @@ var store = {
   set: function(k, v){ try { localStorage.setItem(k, String(v)); } catch(e){} },
   remove: function(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
-/* 主题：默认深色蓝，另有淡粉色主题；选择结果保存在本机并应用到整个工具箱与阅读器 */
+/* 主题：默认淡粉色，可切换为深色蓝；选择结果保存在本机并应用到整个工具箱与阅读器 */
 var THEME_NAMES={dark:'深色蓝', pink:'淡粉色'};
-function normTheme(t){ return String(t||'').toLowerCase()==='pink'?'pink':'dark'; }
-function themeName(t){ return THEME_NAMES[normTheme(t)]||'深色蓝'; }
+function normTheme(t){ return String(t||'').toLowerCase()==='dark'?'dark':'pink'; }
+function themeName(t){ return THEME_NAMES[normTheme(t)]||'淡粉色'; }
 function applyTheme(t){
   t=normTheme(t);
   document.documentElement.setAttribute('data-theme', t);
   var meta=document.querySelector('meta[name="theme-color"]');
   if(meta) meta.setAttribute('content', t==='pink'?'#FFF5F8':'#071521');
 }
-function initTheme(){ applyTheme(store.get('jm_theme','dark')); }
+function initTheme(){ applyTheme(store.get('jm_theme','pink')); }
 initTheme();
 // 网页版默认改为单页显示（一次性迁移，之后仍可在阅读设置中自行切换其他模式）
 (function(){
@@ -776,6 +779,35 @@ function pageFromObj(data, page){
   }
   return { items:items, total:total, hasMore:hasMore };
 }
+/* 所有带上一页/下一页的列表页共用页码跳转输入框 */
+function pagerJumpHTML(path, params, maxPages){
+  var maxAttr=(maxPages && isFinite(maxPages) && maxPages>0)?String(Math.floor(maxPages)):'';
+  return '<div class="pager-jump" data-pager-path="'+esc(path)+'" data-pager-params="'+esc(JSON.stringify(params||{}))+'"'+(maxAttr?(' data-pager-max="'+maxAttr+'"'):'')+'>'
+    +'<input class="input pager-input" type="number" inputmode="numeric" pattern="[0-9]*" min="1" step="1"'+(maxAttr?(' max="'+maxAttr+'"'):'')+' placeholder="输入页码" aria-label="跳转到第几页" onkeydown="if(event.key===\'Enter\'){event.preventDefault();jumpPager(this);}">'
+    +'<button type="button" class="tool-btn pager-go" onclick="jumpPager(this)">跳转</button></div>';
+}
+window.jumpPager=function(el){
+  var box=el && el.closest ? el.closest('.pager-jump') : null;
+  if(!box) return;
+  var input=box.querySelector('.pager-input');
+  if(!input) return;
+  var v=parseInt(String(input.value||'').trim(),10);
+  if(!isFinite(v) || v<1){
+    toast('请输入正确的页码');
+    try{ input.focus(); }catch(e){}
+    return;
+  }
+  var max=parseInt(box.getAttribute('data-pager-max')||'',10);
+  if(isFinite(max) && max>0 && v>max){
+    toast('页码超出范围，最大第 '+max+' 页');
+    return;
+  }
+  var path=box.getAttribute('data-pager-path')||'/list';
+  var params={};
+  try{ params=JSON.parse(box.getAttribute('data-pager-params')||'{}')||{}; }catch(e){ params={}; }
+  params.page=String(v);
+  nav(path, params);
+};
 
 var api = {
   preload: async function(){
@@ -1117,7 +1149,7 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="doDailyCheck()">每日签到</button>'
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
-    +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','dark')))+'）</button>'
+    +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','pink')))+'）</button>'
     +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>';
 }
 async function doPromptId(){
@@ -1305,7 +1337,7 @@ async function renderList(seq,p){
       html+='<div class="two-col">';
       if(page>1){ var prev=Object.assign({},p,{page:String(page-1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',prev))+'">上一页</button>'; }
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
-      html+='</div>';
+      html+='</div>'+pagerJumpHTML('/list', p);
     }
     html+='<button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
     $view.innerHTML=html;
@@ -1489,7 +1521,7 @@ async function renderComments(seq,p){
       html+='<div class="two-col">';
       if(page>1) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page-1)}))+'">上一页</button>';
       if(list.length>=20) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
-      html+='</div>';
+      html+='</div>'+pagerJumpHTML('/comments',{aid:aid},total>0?Math.max(1,Math.ceil(total/20)):0);
     }
     html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
     $view.innerHTML=html;
@@ -1507,7 +1539,7 @@ window.doPostComment=function(aid){
 function renderTheme(seq){
   setShell('主题选择');
   if(isStale(seq)) return;
-  var cur=normTheme(store.get('jm_theme','dark'));
+  var cur=normTheme(store.get('jm_theme','pink'));
   function card(id,name,desc,preview){
     var on=cur===id;
     return '<button type="button" class="theme-card'+(on?' on':'')+'" onclick="setTheme(\''+id+'\')">'
@@ -2103,7 +2135,7 @@ window.openReaderSettings=function(){
     h+='<div class="ny-field"><div class="ny-field-label"><span>条漫宽度</span><span class="ny-value" id="nyWidthVal">'+clampReaderWidth(r.webtoonWidth)+'%</span></div>'
       +'<input class="ny-range" type="range" min="50" max="100" step="5" value="'+clampReaderWidth(r.webtoonWidth)+'" oninput="readerSetWidth(this.value)"></div>';
   }
-  var curTheme=normTheme(store.get('jm_theme','dark'));
+  var curTheme=normTheme(store.get('jm_theme','pink'));
   h+='<div class="ny-field"><div class="ny-field-label"><span>主题</span></div><div class="ny-seg">'
     +seg(curTheme,'dark','深色蓝','readerSetTheme(\'dark\')')
     +seg(curTheme,'pink','淡粉色','readerSetTheme(\'pink\')')
