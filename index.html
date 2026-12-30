@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231072145">
+<meta name="app-version" content="20261231072917">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -726,7 +726,14 @@ async function getCachedCoverUrl(id){
     if(!window.caches) return rec.url;
     var c=await caches.open(COVER_CACHE_NAME);
     var hit=await c.match(rec.url);
-    if(hit) return rec.url;
+    if(hit){
+      // 校验缓存内容确实是图片：曾经把 404/HTML 页面缓存下来的记录会在这里被清掉，避免封面坏两天
+      var ct=(hit.headers.get('content-type')||'').toLowerCase(), sz=0;
+      try { sz=(await hit.clone().blob()).size; } catch(e){}
+      var bad=(ct.indexOf('text/html')>=0) || (sz>0 && sz<512);
+      if(!bad) return rec.url;
+      try { await c.delete(rec.url); } catch(e){}
+    }
   } catch(e){}
   return null;
 }
@@ -827,29 +834,46 @@ function raceCoverRound(id, suffix){
     return loadCoverHost(host, id, suffix, function(url){ noteImageHostOk(host); ok(url); }, function(err){ noteImageHostFail(host); fail(err); });
   }).then(function(res){ return (res && res.value) ? {url:res.value, host:res.host} : null; });
 }
+/* 封面取图限流：列表一屏可能有几十张封面，之前全部同时发起多线路竞速会把连接池打满，
+   结果是一批封面互相拖到超时、整页留空白。改成固定并发排队，先来先取。 */
+var COVER_CONCURRENCY=4, coverQueue=[], coverActive=0; /* 每个封面任务内部还可能切换备用线路，所以任务数压到 4，实际并发连接约 8 个封顶 */
+function pumpCoverQueue(){
+  while(coverActive<COVER_CONCURRENCY && coverQueue.length){
+    var job=coverQueue.shift(); coverActive++;
+    job.fn().then(job.resolve, job.reject).then(function(){ coverActive--; pumpCoverQueue(); });
+  }
+}
+function coverQueueRun(fn){
+  return new Promise(function(resolve,reject){
+    coverQueue.push({fn:fn, resolve:resolve, reject:reject});
+    pumpCoverQueue();
+  });
+}
 function loadCoverUrl(id){
   if(!id) return Promise.reject(new Error('缺少封面 ID'));
   if(coverUrlMem.has(id)) return Promise.resolve(coverUrlMem.get(id));
   if(coverLoadMem.has(id)) return coverLoadMem.get(id);
-  var p=(async function(){
-    var cached=await getCachedCoverUrl(id);
-    if(cached){ coverUrlMem.set(id,cached); return cached; }
-    for(var round=0;round<2;round++){
-      var winner=await raceCoverRound(id, round===0?'.jpg':'_3x4.jpg');
-      if(winner){
-        setImageHost(winner.host);
-        coverUrlMem.set(id,winner.url);
-        warmCoverCache(winner.url).then(function(){
-          return idbPut('json','coverurl|v1|'+id,{url:winner.url,ts:Date.now()});
-        }).catch(function(){});
-        return winner.url;
-      }
+  var queued=coverQueueRun(function(){ return fetchCoverUrl(id); });
+  coverLoadMem.set(id,queued);
+  queued.then(function(){ coverLoadMem.delete(id); }, function(){ coverLoadMem.delete(id); });
+  return queued;
+}
+async function fetchCoverUrl(id){
+  var cached=await getCachedCoverUrl(id);
+  if(cached){ coverUrlMem.set(id,cached); return cached; }
+  // 两种封面文件名后缀都试：老本子用 id.jpg，部分新本子只有 3:4 裁切版
+  for(var round=0; round<2; round++){
+    var winner=await raceCoverRound(id, round===0?'.jpg':'_3x4.jpg');
+    if(winner){
+      setImageHost(winner.host);
+      coverUrlMem.set(id,winner.url);
+      warmCoverCache(winner.url).then(function(){
+        return idbPut('json','coverurl|v1|'+id,{url:winner.url,ts:Date.now()});
+      }).catch(function(){});
+      return winner.url;
     }
-    throw new Error('封面加载失败');
-  })();
-  coverLoadMem.set(id,p);
-  p.then(function(){ coverLoadMem.delete(id); }, function(){ coverLoadMem.delete(id); });
-  return p;
+  }
+  throw new Error('封面加载失败');
 }
 /* 封面缓存：Service Worker 缓存已下载封面，再次显示直接命中缓存，每 2 天清理过期封面 */
 var COVER_SW_READY=null;
@@ -891,25 +915,86 @@ function warmCoverCache(url){
     });
   }).catch(function(){ return false; });
 }
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible') refreshFailedCovers(); });
+window.addEventListener('online', refreshFailedCovers);
 initCoverSW();
 setInterval(function(){
   if(!COVER_SW_READY) return;
   COVER_SW_READY.then(function(reg){ if(reg) postCoverMessage({type:'CLEAN_COVER_CACHE'},reg); });
 }, 2*24*60*60*1000);
+/* 封面挂载：靠近视口才发请求（避免一次几十张封面抢连接），失败自动重试一次，之后滚动回来还会再试 */
+var coverIO=null, coverRetryTimer=Object.create(null);
+function coverIntersectObserver(){
+  if(coverIO || typeof IntersectionObserver!=='function') return coverIO;
+  coverIO=new IntersectionObserver(function(entries){
+    for(var i=0;i<entries.length;i++){
+      var en=entries[i];
+      if(!en.isIntersecting) continue;
+      var img=en.target;
+      coverIO.unobserve(img);
+      if(!img.dataset.loaded) coverFetchInto(img);
+    }
+  },{rootMargin:'480px 0px'});
+  return coverIO;
+}
+function markCoverFailed(img){
+  img.classList.add('no-img');
+  img.dataset.failed='1';
+}
+function coverFetchInto(img){
+  if(!img.isConnected || img.dataset.loaded==='1') return;
+  var id=img.dataset.coverId;
+  if(!id) return;
+  img.dataset.hydrated='1';
+  loadCoverUrl(id).then(function(url){
+    if(!img.isConnected) return;
+    img.classList.remove('no-img');
+    delete img.dataset.failed;
+    img.dataset.loaded='1';
+    img.src=url;
+  }, function(){
+    // 弱网下一张封面可能刚好落在超时边界：延迟重试一次，仍失败才用编号占位
+    if(img.dataset.retried!=='1'){
+      img.dataset.retried='1';
+      coverUrlMem.delete(id);
+      clearTimeout(coverRetryTimer[id]);
+      coverRetryTimer[id]=setTimeout(function(){ if(img.isConnected) coverFetchInto(img); },1500);
+      return;
+    }
+    markCoverFailed(img);
+  });
+}
 function hydrateCovers(root){
   if(!root) return;
   var imgs=root.querySelectorAll('img.cover-img');
+  var io=coverIntersectObserver();
   for(var k=0;k<imgs.length;k++){
     (function(img){
-      if(img.dataset.hydrated) return; img.dataset.hydrated='1';
-      var id=img.dataset.coverId;
-      img.onload=function(){ img.onerror=null; };
-      img.onerror=function(){ coverUrlMem.delete(id); img.classList.add('no-img'); img.onerror=null; };
-      loadCoverUrl(id).then(function(url){
-        if(!img.isConnected) return;
-        img.src=url;
-      }, function(){ img.classList.add('no-img'); });
+      if(img.dataset.decorated!=='1'){
+        img.dataset.decorated='1';
+        // 拿到 src 后再挂加载失败回调，避免清理阶段的占位地址触发误判
+        img.onerror=function(){ img.onerror=null; img.dataset.loaded=''; coverUrlMem.delete(img.dataset.coverId); markCoverFailed(img); };
+        img.onload=function(){ img.onload=null; img.classList.remove('no-img'); img.dataset.loaded='1'; };
+      }
+      if(img.dataset.loaded==='1') return;
+      if(io){ io.observe(img); return; }
+      coverFetchInto(img);
     })(imgs[k]);
+  }
+}
+/* 回到前台或网络恢复时，把当前页里失败的封面再取一次；用户不必手动刷新 */
+function refreshFailedCovers(){
+  var root=$view;
+  if(!root) return;
+  var imgs=root.querySelectorAll('img.cover-img');
+  for(var i=0;i<imgs.length;i++){
+    var img=imgs[i];
+    if(!img.isConnected || img.dataset.loaded==='1') continue;
+    if(img.dataset.failed==='1' || !img.getAttribute('src') || img.getAttribute('src')===''){
+      img.dataset.retried='';
+      img.dataset.failed='';
+      coverFetchInto(img);
+    }
   }
 }
 function loadingHTML(text, sub){
