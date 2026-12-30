@@ -187,6 +187,9 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-root.controls-hidden .reader-bar,.reader-root.controls-hidden .reader-progress{opacity:0;visibility:hidden;pointer-events:none;}
 .reader-root.controls-hidden .reader-bar.top{transform:translateY(-12px);}
 .reader-root.controls-hidden .reader-bar.bottom{transform:translateX(-50%) translateY(12px);}
+.reader-next-wrap{width:100%;display:flex;justify-content:center;padding:14px 14px 0;}
+.reader-next-wrap.in-page{padding:14px 14px calc(40px + env(safe-area-inset-bottom));}
+.reader-next-btn{width:100%;max-width:320px;min-height:58px;margin:0;font-size:18px;font-weight:700;}
 
 /* Paged / Paged RTL: full-viewport scroll-snap track, like Nyora Web */
 .reader-root.mode-paged .reader-scroll{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;}
@@ -2032,11 +2035,10 @@ function buildReaderShell(r){
     if(t===r.scrollEl) return;
     if(t && t.classList && t.classList.contains('page-slot')){
       maybeAutoHideReaderControls(r,t);
-      checkReaderEndPrompt(r,t);
     }
   }, true);
   r.scrollEl.addEventListener('click', function(e){
-    if(e.target.closest && e.target.closest('.page-error-btn')) return;
+    if(e.target.closest && (e.target.closest('.page-error-btn') || e.target.closest('.reader-next-btn'))) return;
     // 单页模式：点击图片左侧上一页、右侧下一页，中间区域切换顶部/底部控件
     if(reader===r && r.mode!=='WEBTOON' && !r.loadingChapter && r.images && r.images.length){
       var slot=e.target.closest ? e.target.closest('.page-slot') : null;
@@ -2195,6 +2197,12 @@ function renderReaderSlots(r){
     frag.appendChild(sec); r.slots.push(sec);
   }
   r.pagesEl.appendChild(frag);
+  if(!paged && r.chapters && r.chapterIdx<r.chapters.length-1){
+    var nextWrap=document.createElement('div');
+    nextWrap.className='reader-next-wrap';
+    nextWrap.innerHTML='<button class="tool-btn pink reader-next-btn" onclick="readerNextChapter()">下一话</button>';
+    r.pagesEl.appendChild(nextWrap);
+  }
   r.loadingChapter=false;
 }
 async function openChapter(r, idx, startPage, initial){
@@ -2203,7 +2211,6 @@ async function openChapter(r, idx, startPage, initial){
   if(idx>=r.chapters.length){ if(!initial) toast('已经是最后一话'); return; }
   var gen=++r.generation;
   r.loadingChapter=true;
-  r.endPromptSuppressed=false;
   r.scrolling=false;
   clearTimeout(r.scrollTimer); clearTimeout(r.prefetchTimer);
   r.pending.clear();
@@ -2335,33 +2342,6 @@ function updateVisiblePage(r){
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
   }
 }
-function openReaderNextPrompt(r){
-  var mask=$('readerSheetMask'), sheet=$('readerSheet');
-  if(!mask || !sheet || mask.classList.contains('open')) return;
-  sheet.innerHTML='<button class="tool-btn pink" style="margin:0;min-height:60px;font-size:19px;font-weight:700;" onclick="readerGoNextChapter()">下一话</button>';
-  mask.classList.add('open');
-}
-function checkReaderEndPrompt(r, target){
-  if(!r || r.loadingChapter || !r.chapters || r.chapterIdx>=r.chapters.length-1) return;
-  var dist=-1;
-  if(target===r.scrollEl){
-    if(r.mode!=='WEBTOON') return;
-    dist=target.scrollHeight-target.clientHeight-target.scrollTop;
-  } else if(target && target.classList && target.classList.contains('page-slot')){
-    var idx=parseInt(target.getAttribute('data-index'),10);
-    if(idx!==r.images.length-1) return;
-    dist=target.scrollHeight-target.clientHeight-target.scrollTop;
-  } else {
-    return;
-  }
-  if(dist>60){ r.endPromptSuppressed=false; return; }
-  if(dist>24) return;
-  if(r.endPromptSuppressed) return;
-  if(Date.now()-(r.gestureAt||0)>2500) return;
-  if(Date.now()<(r.programmaticScrollUntil||0)) return;
-  r.endPromptSuppressed=true;
-  openReaderNextPrompt(r);
-}
 function maybeAutoHideReaderControls(r, target){
   if(!r || !target) return;
   var top=Number(target.scrollTop)||0;
@@ -2382,7 +2362,6 @@ function maybeAutoHideReaderControls(r, target){
 function onReaderScroll(){
   var r=reader; if(!r || !r.scrollEl) return;
   maybeAutoHideReaderControls(r, r.scrollEl);
-  checkReaderEndPrompt(r, r.scrollEl);
   if(r.loadingChapter) return;
   r.scrolling=true;
   clearTimeout(r.prefetchTimer);
@@ -2571,6 +2550,12 @@ async function renderPageTiles(r,index,decoded,gen){
   imgs.forEach(function(im){ stack.appendChild(im); });
   slot.innerHTML=''; slot.appendChild(stack);
   if(paged) fitPagedStack(r, slot, stack, decoded.width/Math.max(1,decoded.height));
+  if(paged && r.fit==='WIDTH' && index===r.images.length-1 && r.chapters && r.chapterIdx<r.chapters.length-1){
+    var nextWrap=document.createElement('div');
+    nextWrap.className='reader-next-wrap in-page';
+    nextWrap.innerHTML='<button class="tool-btn pink reader-next-btn" onclick="readerNextChapter()">下一话</button>';
+    slot.appendChild(nextWrap);
+  }
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height});
   if(!paged){
     requestAnimationFrame(function(){
@@ -2623,7 +2608,6 @@ window.readerSeekEnd=function(v){
 };
 window.readerPrevChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx-1,0,false); };
 window.readerNextChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx+1,0,false); };
-window.readerGoNextChapter=function(){ closeReaderSheet(); window.readerNextChapter(); };
 function onWindowResize(){
   if(!reader || reader.loadingChapter || !reader.slots || !reader.slots.length) return;
   clearTimeout(readerResizeTimer);
