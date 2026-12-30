@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230175130">
+<meta name="app-version" content="20261230181856">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1823,10 +1823,13 @@ var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000;
 function pageMemKey(photoId, filename){ return String(photoId)+'|'+String(filename); }
 function raceImageHosts(photoId, filename, hosts){
   return new Promise(function(resolve){
-    var done=false, pending=hosts.length, entries=[], lastErr=null;
+    if(!hosts || !hosts.length){ resolve({error:new Error('无可用图片线路')}); return; }
+    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null;
     function finish(res){
       if(done) return; done=true;
+      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
       entries.forEach(function(en){
+        if(!en) return;
         try{ clearTimeout(en.timer); }catch(e){}
         try{ en.ctrl.abort(); }catch(e){}
       });
@@ -1840,27 +1843,31 @@ function raceImageHosts(photoId, filename, hosts){
       try{ en.ctrl.abort(); }catch(e){}
       lastErr=new Error(msg);
       pending--;
+      // 主力线路快速失败时立刻启用备用线路，不必等待全部超时
+      if(hi===0){ if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; } startFallbacks(); }
       if(pending<=0) finish({error:lastErr});
     }
-    function armTimeout(hi,en,ms,msg){
-      try{ clearTimeout(en.timer); }catch(e){}
-      en.timer=setTimeout(function(){
-        if(en.settled || done) return;
-        try{ en.ctrl.abort(); }catch(e){}
-        fail(hi,msg);
-      }, ms);
-    }
-    hosts.forEach(function(host,hi){
+    function startHost(hi){
+      if(done || entries[hi]) return;
+      var host=hosts[hi];
       var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
-      var en={ctrl:new AbortController(), timer:null, settled:false}; entries.push(en);
+      var en={ctrl:new AbortController(), timer:null, settled:false}; entries[hi]=en;
+      function armTimeout(ms,msg){
+        try{ clearTimeout(en.timer); }catch(e){}
+        en.timer=setTimeout(function(){
+          if(en.settled || done) return;
+          try{ en.ctrl.abort(); }catch(e){}
+          fail(hi,msg);
+        }, ms);
+      }
       // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
-      armTimeout(hi,en,HOST_CONNECT_TIMEOUT,'连接超时');
-      fetch(url,{credentials:'omit',signal:en.ctrl.signal,cache:'force-cache'}).then(async function(resp){
+      armTimeout(HOST_CONNECT_TIMEOUT,'连接超时');
+      fetch(url,{credentials:'omit',signal:en.ctrl.signal,cache:'no-store'}).then(async function(resp){
         if(done || en.settled) return;
         if(!resp.ok) throw new Error('HTTP '+resp.status);
         var ct=(resp.headers.get('content-type')||'').toLowerCase();
         if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
-        armTimeout(hi,en,HOST_DOWNLOAD_TIMEOUT,'下载超时');
+        armTimeout(HOST_DOWNLOAD_TIMEOUT,'下载超时');
         var blob=await resp.blob();
         if(done || en.settled) return;
         if(blob.size<512) throw new Error('图片文件无效');
@@ -1873,7 +1880,14 @@ function raceImageHosts(photoId, filename, hosts){
         if(e && (e.name==='AbortError' || msg==='Fetch is aborted' || msg==='The operation was aborted.')) msg='下载超时';
         fail(hi,msg);
       });
-    });
+    }
+    function startFallbacks(){
+      if(done) return;
+      for(var hi=1; hi<hosts.length; hi++) startHost(hi);
+    }
+    // 先用当前最优线路，正常时每页只发一个请求，避免同时请求全部线路造成限流；主力失败或过慢再并行启用备用线路
+    startHost(0);
+    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, 1800);
   });
 }
 async function fetchPageBlob(photoId, filename){
@@ -1886,7 +1900,9 @@ async function fetchPageBlob(photoId, filename){
   } catch(e){}
   var hosts=mergedImageHosts();
   var lastErr=null;
-  for(var round=0; round<2; round++){
+  var retryDelays=[0,500,1200];
+  for(var round=0; round<retryDelays.length; round++){
+    if(round>0) await new Promise(function(resolve){ setTimeout(resolve, retryDelays[round]); });
     if(!hosts.length) break;
     var winner=await raceImageHosts(photoId, filename, hosts);
     if(winner && winner.blob){
@@ -2721,10 +2737,10 @@ async function renderPageTiles(r,index,decoded,gen){
 }
 function friendlyPageError(e){
   var m=String((e&&e.message)||e||'');
-  if(/超时|abort/i.test(m)) return '加载超时，请点击下方重试';
-  if(/HTTP|网页而非图片|无效/i.test(m)) return '图片地址响应异常，请点击下方重试';
-  if(/解析|解码|decode|worker|canvas|image/i.test(m)) return '图片解析失败，请点击下方重试';
-  return '网络异常，请点击下方重试';
+  if(/超时|abort/i.test(m)) return '加载超时，请点击重试';
+  if(/HTTP|网页而非图片|无效/i.test(m)) return '图片加载失败，请点击重试';
+  if(/解析|解码|decode|worker|canvas|image/i.test(m)) return '图片解析失败，请点击重试';
+  return '网络异常，请点击重试';
 }
 function showPageLoading(r,index){
   if(!r || !r.slots || !r.slots[index] || r.loaded.has(index)) return;
