@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231002850">
+<meta name="app-version" content="20261231011149">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -2545,11 +2545,7 @@ function unloadPageForReader(r,index){
 function recycleLoadedPages(r){
   if(!r || !r.loaded || !r.loaded.size || !r.images || !r.images.length) return;
   var lo=r.pageIdx-READER_KEEP_BACK, hi=r.pageIdx+READER_KEEP_AHEAD;
-  var protectLo=lo-2, protectHi=hi+2;
   var remove=[], holdYoung=false;
-  var now=Date.now();
-  // 滚动中只在常驻页数超过上限时才回收，避免快速上滑时“加载→回收→再加载”的反复闪烁
-  if(r.scrolling && r.loaded.size<=RECYCLE_SCROLL_CAP) return;
   // 视口内（含上下各留一点）的页绝不卸载：页面页码在快速滑动时可能滞后一帧，靠几何兜底避免把正在看的页清掉
   var vpTop=r.scrollEl?r.scrollEl.scrollTop:0, vpBot=vpTop+(r.scrollEl?r.scrollEl.clientHeight:0)+80;
   function inViewport(idx){
@@ -2560,14 +2556,12 @@ function recycleLoadedPages(r){
   }
   r.loaded.forEach(function(info,idx){
     if(idx>=lo && idx<=hi) return;
+    // 视口内的页永远不卸载（页码在滑动中可能滞后一帧），其余超出 ±10 页的立即回收
     if(inViewport(idx)){ holdYoung=true; return; }
-    // 只有紧贴窗口边缘 2 页内、刚加载不足 1.2 秒的页才暂缓回收，避免来回小幅滑动时“卸载→占位→重新加载”的闪烁；
-    // 离得远的页即使刚加载也立即回收，保证内存不会因为暂缓而涨
-    if(idx>=protectLo && idx<=protectHi && info && info.at && now-info.at<RECYCLE_MIN_AGE){ holdYoung=true; return; }
     remove.push(idx);
   });
   for(var i=0;i<remove.length;i++) unloadPageForReader(r,remove[i]);
-  // 暂缓的页在保护期结束后补一次回收，用户停在这个位置不再滚动时内存也会回落
+  // 因“在视口内”被留下的页，稍后再评估一次，等用户滑走后能正常回收
   if(holdYoung && reader===r && !r.holdRecycleTimer){
     r.holdRecycleTimer=setTimeout(function(){
       r.holdRecycleTimer=null;
@@ -2577,8 +2571,7 @@ function recycleLoadedPages(r){
 }
 /* 内存回收节流：滑动过程中不逐页删除 DOM，攒到 450ms 的间隙批量回收，兼顾内存与顺滑 */
 var RECYCLE_DELAY=450;
-var RECYCLE_MIN_AGE=1200;
-var RECYCLE_SCROLL_CAP=14;
+var RECYCLE_MIN_AGE=1200; /* 视口内页面被保护后的复核间隔 */
 function scheduleRecycle(r){
   if(!r || r.recycleTimer) return;
   r.recycleTimer=setTimeout(function(){
@@ -2926,8 +2919,8 @@ function pumpDecodeSlots(){
 }
 var PAGE_LOAD_CONCURRENCY=5;
 var PAGE_LOAD_CONCURRENCY_FAST=9;
-var READER_WINDOW_BACK=1, READER_WINDOW_AHEAD=4;
-var READER_KEEP_BACK=3, READER_KEEP_AHEAD=7;
+var READER_WINDOW_BACK=10, READER_WINDOW_AHEAD=10; /* 加载窗口：当前页前后各 10 页 */
+var READER_KEEP_BACK=10, READER_KEEP_AHEAD=10; /* 常驻窗口：离开这 ±10 页立即回收 */
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
@@ -2942,13 +2935,8 @@ function ensureReaderWindow(r){
   if(!r || !r.images || !r.images.length || r.loadingChapter) return;
   ensurePageQueue(r);
   var n=r.images.length;
-  // 快速上滑时提前更多页，减少页面“迟到才出现”的闪动；停下后自动回到常规窗口
-  var ahead=READER_WINDOW_AHEAD;
-  if(r.scrolling && (r.scrollSpeed||0)>2600) ahead=Math.min(n-1, READER_WINDOW_AHEAD+4);
-  else if(r.scrolling && (r.scrollSpeed||0)>1200) ahead=Math.min(n-1, READER_WINDOW_AHEAD+2);
-  var back=READER_WINDOW_BACK;
-  if(r.scrolling && (r.scrollSpeed||0)>2600) back=0;
-  var lo=Math.max(0, r.pageIdx-back), hi=Math.min(n-1, r.pageIdx+ahead);
+  // 加载窗口固定为当前页前后各 10 页（不再随速度变化），预读两侧对称
+  var lo=Math.max(0, r.pageIdx-READER_WINDOW_BACK), hi=Math.min(n-1, r.pageIdx+READER_WINDOW_AHEAD);
   // 滑出窗口仍在排队的页面直接取消排队，等以后滑回来再按需加载，避免后台把整本漫画下载完
   if(r.pageQueue.length){
     var kept=[];
@@ -2965,9 +2953,10 @@ function ensureReaderWindow(r){
     r.pageQueue.push(idx);
     showPageLoading(r, idx);
   }
-  // 当前页 → 下一页 → 上一页 → 继续向前预读：优先保证当前阅读方向连续，窗口外页面不主动加载
+  // 当前页 → 下一页 → 上一页 → 向前预读 → 向后预读：当前页优先，其余按距离由近到远
   addPage(r.pageIdx); addPage(r.pageIdx+1); addPage(r.pageIdx-1);
   for(var d=2; d<=READER_WINDOW_AHEAD; d++) addPage(r.pageIdx+d);
+  for(var b=2; b<=READER_WINDOW_BACK; b++) addPage(r.pageIdx-b);
   pumpPageQueue(r);
 }
 function pumpPageQueue(r){
