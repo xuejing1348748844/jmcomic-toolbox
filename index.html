@@ -1416,7 +1416,7 @@ async function renderList(seq,p){
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
       html+='</div>'+pagerJumpHTML('/list', p);
     }
-    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button>'+(type==='favorites'?'':'<button class="tool-btn yellow" onclick="goBack()">返回</button>');
     $view.innerHTML=html;
     hydrateCovers($view);
   } catch(e){
