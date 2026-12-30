@@ -523,8 +523,8 @@ function parseJmId(input){
   if(m) return m[1];
   return s.replace(/[^0-9]/g,'');
 }
-function targetWidthForQuality(q){ if(q==='low') return 480; if(q==='medium') return 720; return 960; }
-function normQuality(q){ return (q==='low'||q==='medium'||q==='high')?q:'medium'; }
+function targetWidthForQuality(q){ return 960; }
+function normQuality(q){ return 'high'; }
 function toast(msg){
   if(!msg) return;
   var t=$('toast'); if(!t) return;
@@ -769,7 +769,7 @@ var api = {
   updateFavoriteTags: async function(action,tags){ return await apiPostObj('/tags_favorite_update',{type:action,tags:tags}); }
 };
 
-function qualityWidth(q){ if(q==='low') return 480; if(q==='medium') return 720; return 960; }
+function qualityWidth(q){ return 960; }
 
 /* ----------------------------- 路由与页面壳 ----------------------------- */
 var viewSeq=0;
@@ -1459,26 +1459,42 @@ async function fetchPageBlob(photoId, filename){
     var cached=await idbGet('blobs',blobKey);
     if(cached && cached.size>=512){ pageBlobMem.set(memKey,cached); return cached; }
   } catch(e){}
-  var hosts=imgHosts.slice();
-  var lastErr=null;
+  var hosts=[]; imgHosts.concat(DEFAULT_IMG_HOSTS).forEach(function(h){ h=String(h||'').trim().replace(/^https?:\/\//i,'').replace(/\/.*$/,''); if(h && hosts.indexOf(h)<0) hosts.push(h); });
+  var lastErr=null, HOST_TIMEOUT=4000;
   for(var round=0; round<2; round++){
-    for(var i=0;i<hosts.length;i++){
-      var host=hosts[i]; if(!host) continue;
-      var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
-      var ctrl=new AbortController(); var timer=setTimeout(function(){try{ctrl.abort();}catch(e){}}, 16000);
-      try {
-        var resp=await fetch(url,{credentials:'omit',signal:ctrl.signal,cache:'force-cache'});
-        clearTimeout(timer);
-        if(!resp.ok) continue;
-        var ct=(resp.headers.get('content-type')||'').toLowerCase();
-        if(ct.indexOf('text/html')>=0) continue;
-        var blob=await resp.blob();
-        if(blob.size<512) continue;
-        setImageHost(host);
-        pageBlobMem.set(memKey,blob);
-        try{ idbPut('blobs',blobKey,blob).catch(function(){}); }catch(e){}
-        return blob;
-      } catch(e){ clearTimeout(timer); lastErr=e; }
+    if(!hosts.length) break;
+    var winner=await new Promise(function(resolve){
+      var done=false, pending=hosts.length, ctrls=[], timers=[];
+      function finish(res){
+        if(done) return; done=true;
+        ctrls.forEach(function(c){ try{ c.abort(); }catch(e){} });
+        timers.forEach(function(t){ clearTimeout(t); });
+        resolve(res);
+      }
+      hosts.forEach(function(host){
+        var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
+        var ctrl=new AbortController(); ctrls.push(ctrl);
+        var timer=setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, HOST_TIMEOUT); timers.push(timer);
+        fetch(url,{credentials:'omit',signal:ctrl.signal,cache:'force-cache'}).then(async function(resp){
+          if(done) return;
+          if(!resp.ok) throw new Error('HTTP '+resp.status);
+          var ct=(resp.headers.get('content-type')||'').toLowerCase();
+          if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
+          var blob=await resp.blob();
+          if(blob.size<512) throw new Error('图片文件无效');
+          finish({blob:blob, host:host});
+        }).catch(function(e){
+          if(done) return;
+          lastErr=e; pending--;
+          if(pending<=0) finish({error:lastErr});
+        });
+      });
+    });
+    if(winner && winner.blob){
+      setImageHost(winner.host);
+      pageBlobMem.set(memKey,winner.blob);
+      try{ idbPut('blobs',blobKey,winner.blob).catch(function(){}); }catch(e){}
+      return winner.blob;
     }
   }
   throw new Error('图片加载失败'+((lastErr&&lastErr.message)?('：'+lastErr.message):''));
@@ -1679,7 +1695,7 @@ async function renderReader(seq, p){
     var startPg=saved?Math.max(0,saved.pg):0;
     var r={
       aid:aid, album:album, chapters:chapters, chapterIdx:startCh, photoId:'', images:[], scrambleId:'220980', decodeAid:'',
-      pageIdx:startPg, quality:normQuality(store.get('jm_quality','medium')), generation:0, loadingChapter:true,
+      pageIdx:startPg, quality:normQuality(store.get('jm_quality','high')), generation:0, loadingChapter:true,
       mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), queue:Promise.resolve(true), scrolling:false,
@@ -1788,8 +1804,6 @@ window.openReaderSettings=function(){
     +seg(r.mode,'WEBTOON','条漫','readerSetMode(\'WEBTOON\')')
     +'</div></div>';
   h+='<div class="ny-field"><div class="ny-field-label"><span>画质</span></div><div class="ny-seg">'
-    +seg(r.quality,'low','低画质','readerSetQuality(\'low\')')
-    +seg(r.quality,'medium','中画质','readerSetQuality(\'medium\')')
     +seg(r.quality,'high','高画质','readerSetQuality(\'high\')')
     +'</div></div>';
   if(r.mode!=='WEBTOON'){
@@ -2180,7 +2194,7 @@ window.changeQuality=function(q){
     sl.innerHTML='<div class="page-placeholder"><span>第 '+(i+1)+' 页</span></div>';
   }
   if(reader.mode==='WEBTOON' && slot){ reader.scrollEl.scrollTop=Math.max(0,slot.offsetTop+delta); }
-  toast('已切换画质：'+(q==='low'?'低画质':q==='medium'?'中画质':'高画质'));
+  toast('已切换画质：高画质');
   requestPage(reader,reader.pageIdx);
 };
 function onWindowResize(){
