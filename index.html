@@ -1236,8 +1236,8 @@ async function decodePageToTiles(blob, num, targetWidth){
           if(yeSrc<=ys||yeDst<=yd) continue;
           var dst0=yd*scaleOut, dst1=yeDst*scaleOut;
           if(dst1<=tileTop || dst0>=tileTop+th) continue;
-          var src0=resized?dst0:ys;
-          var src1=resized?dst1:yeSrc;
+          var src0=resized?(ys*scaleOut):ys;
+          var src1=resized?(yeSrc*scaleOut):yeSrc;
           drawSlice(src0,src1,dst0,dst1);
         }
       }
