@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230185700">
+<meta name="app-version" content="20261230191901">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -32,6 +32,7 @@
   --sheet-mask:rgba(80,30,50,.38);
   --reader-overlay:rgba(255,245,248,.94);
   --tag-line:#F3D2DE;
+  --status-ok:#2E9E6B;
 }
 :root[data-theme="dark"]{
   --bg:#071521; --card:#0D2133; --card2:#123049; --line:#1C405E; --line2:#27597F;
@@ -49,6 +50,7 @@
   --sheet-mask:rgba(3,12,22,.58);
   --reader-overlay:rgba(7,21,33,.94);
   --tag-line:#153550;
+  --status-ok:#5BD69A;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--white);font-family:"Heiti SC","SimHei","黑体","STHeiti","Microsoft YaHei",sans-serif;-webkit-text-size-adjust:100%;overscroll-behavior-y:none;}
@@ -97,6 +99,14 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .gray-text{color:var(--gray);}
 .small{font-size:12.5px;line-height:1.5;}
 .mt6{margin-top:6px;}
+.server-status{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:8px;font-size:12.5px;color:var(--gray);text-align:center;}
+.server-status-dot{width:8px;height:8px;border-radius:50%;background:var(--gray);flex:none;}
+.server-status.ok{color:var(--status-ok);}
+.server-status.ok .server-status-dot{background:var(--status-ok);}
+.server-status.err{color:var(--red);}
+.server-status.err .server-status-dot{background:var(--red);}
+.server-status.checking .server-status-dot{animation:statusPulse 1s ease-in-out infinite;}
+@keyframes statusPulse{50%{opacity:.35;}}
 .input{width:100%;font-size:16px;color:var(--white);background:var(--card2);border:1px solid transparent;border-radius:9px;padding:12px;outline:none;}
 .input:focus{border-color:var(--input-focus);}
 .input::placeholder{color:var(--gray);}
@@ -1312,6 +1322,45 @@ window.goDirectoryBack=goDirectoryBack;
 window.renderRoute=renderRoute;
 
 /* ----------------------------- 首页 ----------------------------- */
+var serverStatusCache={ts:0,ok:false};
+var serverStatusBusy=null;
+function paintServerStatus(seq,res){
+  if(seq!==viewSeq) return;
+  var box=$('serverStatusBox'); if(!box) return;
+  var text=$('serverStatusText');
+  box.classList.remove('ok','err','checking');
+  if(!res){ box.classList.add('checking'); if(text) text.textContent='检测中…'; return; }
+  if(res.ok){ box.classList.add('ok'); if(text) text.textContent='正常'; }
+  else { box.classList.add('err'); if(text) text.textContent='连接异常'; }
+}
+function checkServerStatus(){
+  if(!serverStatusBusy){
+    serverStatusBusy=(async function(){
+      if(navigator.onLine===false){ serverStatusCache={ts:Date.now(),ok:false}; return serverStatusCache; }
+      try { await apiGetObj('/setting', null); serverStatusCache={ts:Date.now(),ok:true}; }
+      catch(e){ serverStatusCache={ts:Date.now(),ok:false}; }
+      return serverStatusCache;
+    })().finally(function(){ serverStatusBusy=null; });
+  }
+  var busy=serverStatusBusy;
+  return new Promise(function(resolve){
+    var settled=false, timer=null;
+    function done(r){ if(settled) return; settled=true; clearTimeout(timer); resolve(r); }
+    timer=setTimeout(function(){ done({ts:Date.now(),ok:false}); },6000);
+    busy.then(done,function(){ done({ts:Date.now(),ok:false}); });
+  });
+}
+function refreshServerStatus(seq){
+  if(serverStatusCache.ts) paintServerStatus(seq,serverStatusCache); else paintServerStatus(seq,null);
+  checkServerStatus().then(function(res){ paintServerStatus(seq,res); });
+}
+window.addEventListener('offline',function(){
+  serverStatusCache={ts:Date.now(),ok:false};
+  if(parseHash().path==='/home') paintServerStatus(viewSeq,serverStatusCache);
+});
+window.addEventListener('online',function(){
+  if(parseHash().path==='/home') refreshServerStatus(viewSeq);
+});
 function renderHome(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
   $view.innerHTML=''
@@ -1329,7 +1378,9 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
     +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','pink')))+'）</button>'
-    +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>';
+    +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>'
+    +'<div class="server-status checking" id="serverStatusBox" role="status" aria-live="polite"><span class="server-status-dot"></span><span>服务器连接：<span id="serverStatusText">检测中…</span></span></div>';
+  refreshServerStatus(seq);
 }
 async function doPromptId(){
   var s=await promptModal('查看本子','输入本子 ID 或链接');
