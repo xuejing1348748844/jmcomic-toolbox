@@ -2020,6 +2020,18 @@ function buildReaderShell(r){
   r.root=$('readerRoot'); r.scrollEl=$('readerScroll'); r.pagesEl=$('readerPages'); r.overlay=$('readerOverlay');
   applyReaderRootClasses(r);
   r.scrollEl.addEventListener('scroll', onReaderScroll, {passive:true});
+  function markReaderGesture(){ if(reader===r) r.gestureAt=Date.now(); }
+  r.root.addEventListener('touchstart', markReaderGesture, {passive:true});
+  r.root.addEventListener('touchmove', markReaderGesture, {passive:true});
+  r.root.addEventListener('pointerdown', markReaderGesture, {passive:true});
+  r.root.addEventListener('pointermove', function(e){ if(e.buttons) markReaderGesture(); }, {passive:true});
+  r.root.addEventListener('wheel', markReaderGesture, {passive:true});
+  r.root.addEventListener('scroll', function(e){
+    if(reader!==r) return;
+    var t=e.target;
+    if(t===r.scrollEl) return;
+    if(t && t.classList && t.classList.contains('page-slot')) maybeAutoHideReaderControls(r,t);
+  }, true);
   r.scrollEl.addEventListener('click', function(e){
     if(e.target.closest && e.target.closest('.page-error-btn')) return;
     // 单页模式：点击图片左侧上一页、右侧下一页，中间区域切换顶部/底部控件
@@ -2245,16 +2257,25 @@ async function openChapter(r, idx, startPage, initial){
   }
 }
 window.retryReaderChapter=function(){ if(reader) openChapter(reader, reader.chapterIdx||0, reader.pageIdx||0, true); };
+function syncReaderScrollBaseline(r){
+  if(!r || !r.scrollEl) return;
+  r.lastScrollTarget=r.scrollEl;
+  r.lastScrollTop=r.scrollEl.scrollTop||0;
+  r.lastScrollLeft=r.scrollEl.scrollLeft||0;
+}
 function scrollToPage(r, idx, smooth){
   if(!r || !r.slots || !r.slots[idx] || !r.scrollEl) return;
   var slot=r.slots[idx];
+  r.programmaticScrollUntil=Date.now()+(smooth?700:160);
   if(r.mode!=='WEBTOON'){
     try { slot.scrollIntoView({behavior:smooth?'smooth':'auto', inline:'center', block:'nearest'}); }
     catch(e){ r.scrollEl.scrollLeft=Math.max(0, slot.offsetLeft-(r.scrollEl.clientWidth-slot.offsetWidth)/2); }
+    syncReaderScrollBaseline(r);
     return;
   }
   var top=Math.max(0, r.scrollEl.scrollTop + slot.getBoundingClientRect().top - r.scrollEl.getBoundingClientRect().top - 4);
   try { r.scrollEl.scrollTo({top:top, behavior:smooth?'smooth':'auto'}); } catch(e){ r.scrollEl.scrollTop=top; }
+  syncReaderScrollBaseline(r);
 }
 function setReaderPage(r, idx, requestAfter){
   if(!r || !r.images || !r.images.length) return;
@@ -2310,8 +2331,27 @@ function updateVisiblePage(r){
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
   }
 }
+function maybeAutoHideReaderControls(r, target){
+  if(!r || !target) return;
+  var top=Number(target.scrollTop)||0;
+  var left=target===r.scrollEl?(Number(target.scrollLeft)||0):0;
+  var sameTarget=r.lastScrollTarget===target;
+  var prevTop=r.lastScrollTop||0, prevLeft=r.lastScrollLeft||0;
+  r.lastScrollTarget=target; r.lastScrollTop=top; r.lastScrollLeft=left;
+  if(r.loadingChapter || r.controlsVisible===false || !sameTarget) return;
+  if(Date.now()-(r.gestureAt||0)>800) return;
+  if(Date.now()<(r.programmaticScrollUntil||0)) return;
+  var dy=top-prevTop, dx=left-prevLeft;
+  var forward=(r.mode==='WEBTOON' || target!==r.scrollEl) ? dy>4 : dx>4;
+  if(forward){
+    r.controlsVisible=false;
+    applyReaderRootClasses(r);
+  }
+}
 function onReaderScroll(){
-  var r=reader; if(!r || !r.scrollEl || r.loadingChapter) return;
+  var r=reader; if(!r || !r.scrollEl) return;
+  maybeAutoHideReaderControls(r, r.scrollEl);
+  if(r.loadingChapter) return;
   r.scrolling=true;
   clearTimeout(r.prefetchTimer);
   clearTimeout(r.scrollTimer);
@@ -2504,7 +2544,7 @@ async function renderPageTiles(r,index,decoded,gen){
     requestAnimationFrame(function(){
       if(reader!==r || !slot.isConnected) return;
       var newH=slot.offsetHeight;
-      if(oldTop < scrollTop-1){ r.scrollEl.scrollTop = scrollTop + (newH-oldH); }
+      if(oldTop < scrollTop-1){ r.scrollEl.scrollTop = scrollTop + (newH-oldH); syncReaderScrollBaseline(r); }
     });
   }
 }
