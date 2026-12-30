@@ -112,6 +112,10 @@ self.addEventListener('message', function(event){
   if(data.type === 'CLEAN_COVER_CACHE'){
     event.waitUntil(cleanupCoverCache());
   } else if(data.type === 'CACHE_COVER' && data.url){
-    event.waitUntil(ensureCoverCached(data.url, false));
+    var replyPort = event.ports && event.ports[0];
+    event.waitUntil(ensureCoverCached(data.url, false).then(function(ok){
+      try { if(replyPort) replyPort.postMessage(ok ? 'ok' : 'fail'); } catch(e){}
+      return ok;
+    }));
   }
 });
