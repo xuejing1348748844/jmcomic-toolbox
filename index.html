@@ -995,13 +995,15 @@ function renderDetailHTML(album,aid){
     +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '')
     +'<button class="tool-btn pink" id="favBtn">'+(fav?'取消收藏':'收藏作品')+'</button>'
     +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>'
-    +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    +'<button class="tool-btn" onclick="goBack()">返回上一页</button>'
+    +'<button class="tool-btn yellow" onclick="goHomeMain()">返回主目录</button>';
   $view.innerHTML=html;
   hydrateCovers($view);
   var ab=$('authorBtn'); if(ab) ab.onclick=function(){ openAuthorWorks(author.split(',')[0].trim()); };
   var fb=$('favBtn'); if(fb) fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
 }
 window.openReaderFor=function(id){ nav('/reader',{id:id}); };
+window.goHomeMain=function(){ nav('/home'); };
 window.openCommentsFor=function(aid){ nav('/comments',{aid:aid,page:'1'}); };
 function hasProgress(id){ var pr=getProgress(id); return !!(pr && pr.ch!==undefined); }
 function getProgress(id){
