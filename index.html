@@ -1832,7 +1832,7 @@ async function renderReader(seq, p){
     $view.innerHTML='<div class="error-box"><div class="title">打开阅读失败</div>'+esc(e.message||e)+'<button class="tool-btn" onclick="renderRoute()">重试</button><button class="tool-btn yellow" onclick="goBack()">返回</button></div>';
   }
 }
-function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='WEBTOON'||m==='PAGED'||m==='PAGED_RTL')?m:'PAGED'; }
+function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='WEBTOON'||m==='PAGED')?m:'PAGED'; }
 function normReaderFit(f){ f=String(f||'').toUpperCase(); return f==='WIDTH'?'WIDTH':'HEIGHT'; }
 function clampReaderWidth(w){ w=parseFloat(w); if(!isFinite(w)) w=100; return Math.max(50,Math.min(100,Math.round(w))); }
 var READER_ICONS={
@@ -1846,11 +1846,11 @@ function applyReaderRootClasses(r){
   if(!r || !r.root) return;
   var cls='reader-root';
   if(r.mode==='WEBTOON'){ cls+=' mode-webtoon'; }
-  else { cls+=' mode-paged'+(r.fit==='HEIGHT'?' fit-height':' fit-width')+(r.mode==='PAGED_RTL'?' rtl':''); }
+  else { cls+=' mode-paged'+(r.fit==='HEIGHT'?' fit-height':' fit-width'); }
   if(r.controlsVisible===false) cls+=' controls-hidden';
   r.root.className=cls;
   r.root.style.setProperty('--reader-width', clampReaderWidth(r.webtoonWidth)+'%');
-  if(r.scrollEl) r.scrollEl.dir=(r.mode==='PAGED_RTL')?'rtl':'ltr';
+  if(r.scrollEl) r.scrollEl.dir='ltr';
 }
 function refreshPagedFit(r){
   if(!r || r.mode==='WEBTOON' || !r.scrollEl || !r.slots) return;
@@ -1882,7 +1882,7 @@ function buildReaderShell(r){
   r.scrollEl.addEventListener('scroll', onReaderScroll, {passive:true});
   r.scrollEl.addEventListener('click', function(e){
     if(e.target.closest && e.target.closest('.page-error-btn')) return;
-    // 单页/日漫模式：点击图片左侧上一页、右侧下一页，中间区域切换顶部/底部控件
+    // 单页模式：点击图片左侧上一页、右侧下一页，中间区域切换顶部/底部控件
     if(reader===r && r.mode!=='WEBTOON' && !r.loadingChapter && r.images && r.images.length){
       var slot=e.target.closest ? e.target.closest('.page-slot') : null;
       if(slot){
@@ -1921,7 +1921,6 @@ window.openReaderSettings=function(){
   var h='<div class="ny-sheet-head"><span>阅读设置</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>';
   h+='<div class="ny-field"><div class="ny-field-label"><span>阅读模式</span></div><div class="ny-seg">'
     +seg(r.mode,'PAGED','单页','readerSetMode(\'PAGED\')')
-    +seg(r.mode,'PAGED_RTL','日漫','readerSetMode(\'PAGED_RTL\')')
     +seg(r.mode,'WEBTOON','条漫','readerSetMode(\'WEBTOON\')')
     +'</div></div>';
   if(r.mode!=='WEBTOON'){
