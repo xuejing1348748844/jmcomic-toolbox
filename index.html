@@ -588,6 +588,18 @@ function coverHTML(id, cls){
   return '<div class="cover-wrap '+(cls||'')+'"><span>JM'+esc(id)+'</span><img class="cover-img" data-cover-id="'+esc(id)+'" loading="lazy" decoding="async" alt=""></div>';
 }
 var coverUrlMem=new Map(), coverLoadMem=new Map();
+var COVER_CACHE_NAME='jm-cover-cache-v1', COVER_META_TTL=2*24*60*60*1000;
+async function getCachedCoverUrl(id){
+  try {
+    var rec=await idbGet('json','coverurl|v1|'+id);
+    if(!rec || !rec.url || !rec.ts || Date.now()-rec.ts>COVER_META_TTL) return null;
+    if(!window.caches) return rec.url;
+    var c=await caches.open(COVER_CACHE_NAME);
+    var hit=await c.match(rec.url);
+    if(hit) return rec.url;
+  } catch(e){}
+  return null;
+}
 function raceCoverRound(id, suffix){
   return new Promise(function(resolve){
     var hosts=mergedImageHosts();
@@ -627,12 +639,16 @@ function loadCoverUrl(id){
   if(coverUrlMem.has(id)) return Promise.resolve(coverUrlMem.get(id));
   if(coverLoadMem.has(id)) return coverLoadMem.get(id);
   var p=(async function(){
+    var cached=await getCachedCoverUrl(id);
+    if(cached){ coverUrlMem.set(id,cached); return cached; }
     for(var round=0;round<2;round++){
       var winner=await raceCoverRound(id, round===0?'.jpg':'_3x4.jpg');
       if(winner){
         setImageHost(winner.host);
         coverUrlMem.set(id,winner.url);
-        warmCoverCache(winner.url);
+        warmCoverCache(winner.url).then(function(){
+          return idbPut('json','coverurl|v1|'+id,{url:winner.url,ts:Date.now()});
+        }).catch(function(){});
         return winner.url;
       }
     }
@@ -662,8 +678,25 @@ function postCoverMessage(msg, reg){
   } catch(e){}
 }
 function warmCoverCache(url){
-  if(!url) return;
-  initCoverSW().then(function(reg){ if(reg) postCoverMessage({type:'CACHE_COVER',url:url},reg); });
+  if(!url) return Promise.resolve(false);
+  return initCoverSW().then(function(reg){
+    if(!reg) return false;
+    return new Promise(function(resolve){
+      var done=false;
+      function finish(v){ if(done) return; done=true; resolve(!!v); }
+      var target=(reg && reg.active)||navigator.serviceWorker.controller;
+      if(!target){ finish(false); return; }
+      try {
+        var ch=new MessageChannel();
+        ch.port1.onmessage=function(){ finish(true); };
+        target.postMessage({type:'CACHE_COVER',url:url},[ch.port2]);
+        setTimeout(function(){ finish(true); },1500);
+      } catch(e){
+        try { target.postMessage({type:'CACHE_COVER',url:url}); } catch(_){}
+        finish(false);
+      }
+    });
+  }).catch(function(){ return false; });
 }
 initCoverSW();
 setInterval(function(){
