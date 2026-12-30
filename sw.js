@@ -90,7 +90,7 @@ self.addEventListener('activate', function(event){
   })());
 });
 
-/* 拦截封面请求：命中缓存直接返回，未命中再下载并写入缓存 */
+/* 拦截封面请求：命中 2 天内缓存直接返回；未命中只透传，仅收到 CACHE_COVER 的胜出封面写入缓存 */
 self.addEventListener('fetch', function(event){
   var req = event.request;
   if(req.method !== 'GET' || !isCoverUrl(req.url)) return;
@@ -100,11 +100,7 @@ self.addEventListener('fetch', function(event){
       if(hit) return hit;
     } catch(e){}
     try {
-      var resp = await fetch(req);
-      if(resp && (resp.ok || resp.type === 'opaque')){
-        try { await putCover(req.url, resp.clone()); } catch(e){}
-      }
-      return resp;
+      return await fetch(req);
     } catch(e){
       return Response.error();
     }
