@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230172101">
+<meta name="app-version" content="20261230173451">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1488,15 +1488,38 @@ async function renderDetail(seq,p){
   setShell('本子详情');
   $view.innerHTML=loadingHTML('正在加载内容');
   try {
+    var hadCached=albumCache.has(id) || !!cacheRead('jm_c_album_'+id,30*60*1000);
     var album=await getAlbumCached(id);
     if(isStale(seq)) return;
     var aid=String(album.id!==undefined&&album.id!==null?album.id:id);
     if(aid!==id){ albumCache.set(aid,album); cacheWrite('jm_c_album_'+aid,album); }
     renderDetailHTML(album, aid);
+    if(hadCached) refreshDetailAlbum(aid, seq);
   } catch(e){
     if(isStale(seq)) return;
     $view.innerHTML=errorHTML('加载失败',e,true);
   }
+}
+function refreshDetailAlbum(aid, seq){
+  api.album(aid).then(function(fresh){
+    if(!fresh) return;
+    var fid=String(fresh.id!==undefined&&fresh.id!==null?fresh.id:aid);
+    albumCache.set(aid, fresh); cacheWrite('jm_c_album_'+aid, fresh);
+    if(fid!==aid){ albumCache.set(fid, fresh); cacheWrite('jm_c_album_'+fid, fresh); }
+    if(isStale(seq)) return;
+    updateDetailFavoriteUI(aid, fresh.is_favorite===true);
+  }).catch(function(){});
+}
+function updateDetailFavoriteUI(aid, fav){
+  aid=String(aid); fav=!!fav;
+  var album=albumCache.get(aid);
+  if(album){ album.is_favorite=fav; cacheWrite('jm_c_album_'+aid, album); }
+  var fb=$('favBtn');
+  if(!fb || String(fb.getAttribute('data-aid')||'')!==aid) return;
+  fb.textContent=fav?'取消收藏':'收藏作品';
+  fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
+  var st=$('favStateText');
+  if(st) st.textContent=fav?'已收藏':'未收藏';
 }
 function renderDetailHTML(album,aid){
   var name=String(album.name===undefined||album.name===null?'':album.name);
@@ -1522,10 +1545,10 @@ function renderDetailHTML(album,aid){
     ['简介: ',desc,false]
   ];
   var html='<div class="info-card">'+coverHTML(aid,'detail-cover');
-  rows.forEach(function(r){ if(!r[0].startsWith('发布日期')||pubDate) html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'">'+esc(r[1])+'</div></div>'; });
+  rows.forEach(function(r){ if(!r[0].startsWith('发布日期')||pubDate) html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'"'+(r[0].startsWith('收藏状态')?' id="favStateText"':'')+'>'+esc(r[1])+'</div></div>'; });
   html+='</div>'
     +'<button class="tool-btn pink" onclick="openReaderFor(\''+esc(aid)+'\')">'+(cont?'继续阅读':'阅读本子')+'</button>'
-    +'<button class="tool-btn pink" id="favBtn">'+(fav?'取消收藏':'收藏作品')+'</button>'
+    +'<button class="tool-btn pink" id="favBtn" data-aid="'+esc(aid)+'">'+(fav?'取消收藏':'收藏作品')+'</button>'
     +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>'
     +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '');
   $view.innerHTML=html;
@@ -1549,9 +1572,11 @@ function toggleFavoriteFor(aid, fav){
     try {
       toast('正在处理');
       var type=await api.toggleFavorite(aid);
-      if(fav){ if(type==='remove') toast('取消收藏成功'); else if(type==='add') toast('该作品未收藏'); else toast('操作完成'); }
-      else { if(type==='add') toast('收藏成功'); else if(type==='remove') toast('该作品已收藏'); else toast('操作完成'); }
-      renderRoute();
+      var nowFav;
+      if(type==='add'){ nowFav=true; toast('收藏成功'); }
+      else if(type==='remove'){ nowFav=false; toast('取消收藏成功'); }
+      else { nowFav=!fav; toast('操作完成'); }
+      updateDetailFavoriteUI(aid, nowFav);
     } catch(e){ toast('操作失败：'+(e.message||e)); }
   });
 }
