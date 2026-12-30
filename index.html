@@ -2030,7 +2030,10 @@ function buildReaderShell(r){
     if(reader!==r) return;
     var t=e.target;
     if(t===r.scrollEl) return;
-    if(t && t.classList && t.classList.contains('page-slot')) maybeAutoHideReaderControls(r,t);
+    if(t && t.classList && t.classList.contains('page-slot')){
+      maybeAutoHideReaderControls(r,t);
+      checkReaderEndPrompt(r,t);
+    }
   }, true);
   r.scrollEl.addEventListener('click', function(e){
     if(e.target.closest && e.target.closest('.page-error-btn')) return;
@@ -2200,6 +2203,7 @@ async function openChapter(r, idx, startPage, initial){
   if(idx>=r.chapters.length){ if(!initial) toast('已经是最后一话'); return; }
   var gen=++r.generation;
   r.loadingChapter=true;
+  r.endPromptSuppressed=false;
   r.scrolling=false;
   clearTimeout(r.scrollTimer); clearTimeout(r.prefetchTimer);
   r.pending.clear();
@@ -2331,6 +2335,35 @@ function updateVisiblePage(r){
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
   }
 }
+function openReaderNextPrompt(r){
+  var mask=$('readerSheetMask'), sheet=$('readerSheet');
+  if(!mask || !sheet || mask.classList.contains('open')) return;
+  sheet.innerHTML='<div class="ny-sheet-head"><span>下一话</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>'
+    +'<div class="info-card" style="text-align:center;margin-bottom:14px;">是否跳转下一话？</div>'
+    +'<div class="two-col"><button class="tool-btn" style="margin:0;" onclick="closeReaderSheet()">取消</button><button class="tool-btn pink" style="margin:0;" onclick="readerGoNextChapter()">下一话</button></div>';
+  mask.classList.add('open');
+}
+function checkReaderEndPrompt(r, target){
+  if(!r || r.loadingChapter || !r.chapters || r.chapterIdx>=r.chapters.length-1) return;
+  var dist=-1;
+  if(target===r.scrollEl){
+    if(r.mode!=='WEBTOON') return;
+    dist=target.scrollHeight-target.clientHeight-target.scrollTop;
+  } else if(target && target.classList && target.classList.contains('page-slot')){
+    var idx=parseInt(target.getAttribute('data-index'),10);
+    if(idx!==r.images.length-1) return;
+    dist=target.scrollHeight-target.clientHeight-target.scrollTop;
+  } else {
+    return;
+  }
+  if(dist>60){ r.endPromptSuppressed=false; return; }
+  if(dist>24) return;
+  if(r.endPromptSuppressed) return;
+  if(Date.now()-(r.gestureAt||0)>2500) return;
+  if(Date.now()<(r.programmaticScrollUntil||0)) return;
+  r.endPromptSuppressed=true;
+  openReaderNextPrompt(r);
+}
 function maybeAutoHideReaderControls(r, target){
   if(!r || !target) return;
   var top=Number(target.scrollTop)||0;
@@ -2351,6 +2384,7 @@ function maybeAutoHideReaderControls(r, target){
 function onReaderScroll(){
   var r=reader; if(!r || !r.scrollEl) return;
   maybeAutoHideReaderControls(r, r.scrollEl);
+  checkReaderEndPrompt(r, r.scrollEl);
   if(r.loadingChapter) return;
   r.scrolling=true;
   clearTimeout(r.prefetchTimer);
@@ -2591,6 +2625,7 @@ window.readerSeekEnd=function(v){
 };
 window.readerPrevChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx-1,0,false); };
 window.readerNextChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx+1,0,false); };
+window.readerGoNextChapter=function(){ closeReaderSheet(); window.readerNextChapter(); };
 function onWindowResize(){
   if(!reader || reader.loadingChapter || !reader.slots || !reader.slots.length) return;
   clearTimeout(readerResizeTimer);
