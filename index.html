@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231012441">
+<meta name="app-version" content="20261231013623">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -2918,8 +2918,9 @@ function pumpDecodeSlots(){
 }
 var PAGE_LOAD_CONCURRENCY=5;
 var PAGE_LOAD_CONCURRENCY_FAST=9;
-var READER_WINDOW_BACK=3, READER_WINDOW_AHEAD=3; /* 加载窗口：当前页前后各 3 页（与常驻窗口一致，避免“刚加载就回收”） */
-var READER_KEEP_BACK=3, READER_KEEP_AHEAD=3; /* 常驻窗口：最多 7 页常驻，离开这 ±3 页立即回收 */
+/* 非对称窗口：往前方要够远（甩动时下一屏在视口外就已备好），往身后只留一点点（读过的页不必常驻） */
+var READER_WINDOW_BACK=1, READER_WINDOW_AHEAD=5; /* 加载窗口：前方 5 页、身后 1 页 */
+var READER_KEEP_BACK=2, READER_KEEP_AHEAD=5;     /* 常驻窗口：前方 5 页 + 当前页 + 身后 2 页 = 最多 8 页，离开即回收 */
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
