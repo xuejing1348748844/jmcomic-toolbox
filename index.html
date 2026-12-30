@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230181856">
+<meta name="app-version" content="20261230185700">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -191,6 +191,9 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-next-wrap{width:100%;display:flex;justify-content:center;padding:14px 14px 0;}
 .reader-next-wrap.in-page{padding:14px 14px calc(40px + env(safe-area-inset-bottom));}
 .reader-next-btn{width:100%;max-width:360px;min-height:72px;margin:0;font-size:21px;font-weight:700;border-radius:12px;}
+/* 单页适应高度模式：最后一页可纵向滚动到最底部显示“下一话”按钮 */
+.reader-root.mode-paged.fit-height .page-slot.has-next{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;}
+.reader-root.mode-paged.fit-height .page-slot.has-next .page-stack{margin:0 auto;flex:0 0 auto;}
 
 /* Paged / Paged RTL: full-viewport scroll-snap track, like Nyora Web */
 .reader-root.mode-paged .reader-scroll{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;}
@@ -404,7 +407,8 @@ var imgHosts = DEFAULT_IMG_HOSTS.slice();
 
 var auth = {
   jwt: store.get('jm_jwt',''), uid: store.get('jm_uid',''), username: store.get('jm_user',''),
-  savedUser: store.get('jm_user',''), savedPass: store.get('jm_pass','')
+  savedUser: store.get('jm_user',''), savedPass: store.get('jm_pass',''),
+  loggedOut: store.get('jm_logged_out','')==='1'
 };
 
 /* ----------------------------- MD5 / AES-256-ECB ----------------------------- */
@@ -750,6 +754,9 @@ function signedHeaders(ts, secret, withAuth){
   if(withAuth && auth.jwt) headers['Authorization']='Bearer '+auth.jwt;
   return headers;
 }
+function makeApiError(msg, noRetry){
+  var e=new Error(msg); e.noRetry=!!noRetry; return e;
+}
 async function apiRequest(path, opts){
   opts = opts || {};
   var params = opts.params || null, form = opts.form || null;
@@ -767,7 +774,7 @@ async function apiRequest(path, opts){
     try {
       var resp = await fetch(url, { method: method, headers: headers, body: body, signal: ctrl.signal, credentials:'omit', cache:'no-store' });
       if(resp.status>=500) throw new Error('服务器异常 HTTP '+resp.status);
-      if(resp.status===404) throw new Error('未找到资源 (404)');
+      if(resp.status===404) throw makeApiError('未找到资源 (404)', true);
       if(!resp.ok) throw new Error('请求失败 HTTP '+resp.status);
       var text=await resp.text();
       var map;
@@ -777,14 +784,15 @@ async function apiRequest(path, opts){
         try { map.data=JSON.parse(decodeResp(map.data, ts, DATA_SECRET)); } catch(e){ throw new Error('响应解密失败：'+((e&&e.message)||e)); }
       }
       var cnum = map.code===undefined ? 200 : parseInt(map.code,10); if(!isFinite(cnum)) cnum=200;
-      if(cnum===401){ logoutState(false); throw new Error('登录状态已失效，请重新登录'); }
-      if(cnum!==200){ var msg=map.msg||map.message||('请求失败 code='+cnum); throw new Error(String(msg)); }
+      if(cnum===401){ logoutState(false); throw makeApiError('登录状态已失效，请重新登录', true); }
+      if(cnum!==200){ var msg=map.msg||map.message||('请求失败 code='+cnum); throw makeApiError(String(msg), true); }
       if(domains[0]!==base){ domains=domains.filter(function(d){return d!==base;}); domains.unshift(base); store.set('jm_domains',domains.join('\n')); }
       clearTimeout(timer);
       return map;
     } catch(e){
       clearTimeout(timer);
       lastErr=e;
+      if(e && e.noRetry) throw e;
       if(String(e&&e.message||'').indexOf('404')>=0) throw e;
     }
   }
@@ -822,18 +830,20 @@ function parseAlbums(data){
   }
   return out;
 }
-function pageFromObj(data, page){
+function pageFromObj(data, page, pageSizeHint){
   var items=parseAlbums(data);
   var total=0;
   if(data && typeof data==='object' && !Array.isArray(data)){
     var t=parseInt(data.total!==undefined?data.total:data.totalCnt,10); if(isFinite(t)) total=t;
   }
+  var pageSize=parseInt(pageSizeHint,10)||0;
+  if(!(pageSize>0)) pageSize=items.length;
   var hasMore=false;
-  if(items.length>0){
-    if(total>0) hasMore = page < Math.ceil(total/items.length);
-    else hasMore = items.length>=20;
+  if(items.length>0 && pageSize>0){
+    if(total>0) hasMore = page*pageSize < total;
+    else hasMore = items.length >= pageSize;
   }
-  return { items:items, total:total, hasMore:hasMore };
+  return { items:items, total:total, hasMore:hasMore, pageSize:pageSize };
 }
 /* 所有带上一页/下一页的列表页共用页码跳转输入框 */
 function pagerJumpHTML(path, params, maxPages){
@@ -868,10 +878,14 @@ window.jumpPager=function(el){
 var api = {
   preload: async function(){
     var res='已就绪';
-    try { var s=await apiGetObj('/setting', null); if(s && s.img_host) setImageHost(s.img_host); }
+    try { var s=await apiGetObj('/setting', null); if(preloadSkipped) return '已跳过初始化'; if(s && s.img_host) setImageHost(s.img_host); }
     catch(e){ res='初始化部分完成：'+e.message; }
+    if(preloadSkipped) return res;
     try {
-      if(auth.savedUser && auth.savedPass && !auth.jwt){ await api.login(auth.savedUser, auth.savedPass); }
+      if(auth.savedUser && auth.savedPass && !auth.jwt && !auth.loggedOut){
+        await api.login(auth.savedUser, auth.savedPass);
+        if(preloadSkipped){ logoutState(false); return res; }
+      }
     } catch(e){ res=''+res+'；自动登录失败：'+e.message; }
     return res;
   },
@@ -880,6 +894,7 @@ var api = {
     if(!d || typeof d!=='object') throw new Error('登录响应异常');
     var avs=String(d.s||''); if(!avs) throw new Error('登录失败：未返回有效会话');
     auth.jwt=String(d.jwttoken||''); auth.uid=String(d.uid||''); auth.username=user; auth.savedUser=user; auth.savedPass=pass;
+    auth.loggedOut=false; store.remove('jm_logged_out');
     store.set('jm_jwt',auth.jwt); store.set('jm_uid',auth.uid); store.set('jm_user',user); store.set('jm_pass',pass);
     return d;
   },
@@ -1039,7 +1054,7 @@ async function fetchHistoryPage(page, force){
   var all=await loadHistoryUnique(force);
   var size=20, start=(page-1)*size;
   var items=all.slice(start,start+size);
-  return { items:items, total:all.length, hasMore:start+items.length<all.length };
+  return { items:items, total:all.length, hasMore:start+items.length<all.length, pageSize:20 };
 }
 
 /* ----------------------------- 路由与页面壳 ----------------------------- */
@@ -1047,7 +1062,8 @@ var viewSeq=0;
 var albumCache=new Map();
 var dirScrollMem=Object.create(null);
 var lastRouteHash=null, lastRoutePath=null, dirScrollTimer=null;
-var gateReady=false, gateShowForm=false, loginShowForm=false, pendingAction=null;
+var lastPrevRouteHash=null, lastPrevRoutePath=null;
+var gateReady=false, gateShowForm=false, loginShowForm=false, pendingAction=null, preloadSkipped=false;
 var catState={cid:'0', name:'', time:'all'};
 var CAT_TIME_RANGES=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
 var $view, $headerTitle, $btnBack, $btnHome;
@@ -1160,6 +1176,7 @@ async function doLoginForm(){
 function doSwitchAccount(){ gateShowForm=true; loginShowForm=true; renderRoute(); }
 function doLogoutKeepSaved(){
   logoutState(false); pendingAction=null;
+  auth.loggedOut=true; store.set('jm_logged_out','1');
   toast('已退出登录');
   gateShowForm=true; loginShowForm=true; renderRoute();
 }
@@ -1206,6 +1223,7 @@ async function renderRoute(){
   var r=parseHash();
   var curHash=location.hash||hrefFor(r.path,r.params);
   var prevHash=lastRouteHash, prevPath=lastRoutePath;
+  lastPrevRouteHash=prevHash; lastPrevRoutePath=prevPath;
   if(prevHash && prevHash!==curHash && prevPath && directoryPaths[prevPath]){
     dirScrollMem[prevHash]=window.scrollY||window.pageYOffset||0;
   }
@@ -1250,7 +1268,7 @@ function loginFormHTML(prefix, switching, submitFn){
 function renderGate(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
   if(!gateReady){
-    $view.innerHTML=loadingHTML('正在初始化','请稍候，正在准备工具箱环境…');
+    $view.innerHTML=loadingHTML('正在初始化','请稍候，正在准备工具箱环境…')+'<button class="tool-btn yellow" onclick="skipPreloadEnter()">无账号进入</button>';
     return;
   }
   if(auth.jwt && !gateShowForm){
@@ -1270,6 +1288,7 @@ window.doEnterHome=function(){ gateShowForm=false; nav('/home'); };
 window.doSwitchAccount=doSwitchAccount;
 window.doGateLogin=doGateLogin;
 window.doGuestEnter=doGuestEnter;
+window.skipPreloadEnter=function(){ preloadSkipped=true; gateReady=true; gateShowForm=false; loginShowForm=false; nav('/home'); };
 window.doLogoutKeepSaved=doLogoutKeepSaved;
 window.doReturnCurrent=function(){ if(auth.jwt){ gateShowForm=false; loginShowForm=false; renderRoute(); } };
 
@@ -1281,7 +1300,7 @@ function renderLoginPage(seq){
   }
   var switching=!!auth.jwt;
   $view.innerHTML=loginFormHTML('login',switching,'doLoginForm')
-    +(switching?'<button class="tool-btn red" onclick="doLogoutKeepSaved()">退出登录（保留已保存账号密码）</button><button class="tool-btn" onclick="doSwitchAccount()">返回当前账号</button>':'')
+    +(switching?'<button class="tool-btn red" onclick="doLogoutKeepSaved()">退出登录（保留已保存账号密码）</button><button class="tool-btn" onclick="doReturnCurrent()">返回当前账号</button>':'')
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
   bindEnter('loginPass', doLoginForm);
 }
@@ -1330,8 +1349,12 @@ window.openCategories=function(){ nav('/categories'); };
 window.openHotTags=function(){ nav('/hotTags'); };
 window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favorites',folder:'0',fname:'全部收藏',title:'我的收藏 · 全部收藏',page:'1'}); }); };
 window.doHistory=function(){ requireLogin(function(){ historyResetCache(); nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
+var dailyChecking=false;
 window.doDailyCheck=function(){
+  if(dailyChecking) return;
   requireLogin(async function(){
+    if(dailyChecking) return;
+    dailyChecking=true;
     try {
       toast('正在签到');
       var d=await api.dailyCheck();
@@ -1340,14 +1363,16 @@ window.doDailyCheck=function(){
       var m=String(e&&e.message||e);
       if(m.indexOf('簽到過')>=0||m.indexOf('签到过')>=0) await messageModal('每日签到','今天已经签到过了');
       else toast('操作失败：'+m);
-    }
+    } finally { dailyChecking=false; }
   });
 };
 
 /* ----------------------------- 搜索 ----------------------------- */
+var searchState={q:'',tag:0};
+var searchBusy=false;
 function renderSearch(seq){
   setShell('搜索本子');
-  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID、关键词或作者名"></div>'
+  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID、关键词或作者名" value="'+esc(searchState.q||'')+'"></div>'
     +'<button class="tool-btn" onclick="doSearchByTag(0)">综合搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(1)">按ID/作品名搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(2)">按作者搜索</button>'
@@ -1357,13 +1382,16 @@ function renderSearch(seq){
 }
 var searchLabels=['综合搜索','按ID/作品名搜索','按作者搜索','按标签搜索','按角色搜索'];
 window.doSearchByTag=async function(tag){
+  if(searchBusy) return;
   var inp=$('searchInput'); if(!inp) return;
   var q=inp.value.trim(); if(!q){ toast('请输入关键词或本子 ID'); return; }
   tag=parseInt(tag,10)||0;
+  searchState.q=q; searchState.tag=tag;
   if(tag===1){
     var idm=q.match(/^(?:JM)?(\d+)$/i);
     if(idm){ nav('/detail',{id:idm[1]}); return; }
   }
+  searchBusy=true;
   toast('正在搜索');
   try {
     var d=await api.search(q,tag,1,'mr','all');
@@ -1371,6 +1399,7 @@ window.doSearchByTag=async function(tag){
     if(redirect && redirect!=='0' && redirect!=='null'){ nav('/detail',{id:redirect}); return; }
     nav('/list',{type:'search',tag:String(tag),q:q,title:searchLabels[tag]+' · '+q,page:'1'});
   } catch(e){ toast('搜索失败：'+(e.message||e)); }
+  finally { searchBusy=false; }
 };
 
 /* ----------------------------- 每周必看 / 榜单 ----------------------------- */
@@ -1382,7 +1411,7 @@ function renderWeek(seq){
     +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类</button>';
 }
 window.openWeekList=function(type,label){ nav('/list',{type:'week',wtype:type,title:'每周必看（'+label+'）',page:'1'}); };
-window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'本周',title:'人气排行 · 全站分类',page:'1'}); };
+window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'w',title:'人气排行 · 全站分类',page:'1'}); };
 
 /* ----------------------------- 分类 ----------------------------- */
 async function renderCategories(seq){
@@ -1409,7 +1438,10 @@ async function renderCategories(seq){
 }
 function renderCategory(seq,p){
   setShell('分类筛选');
-  catState.cid=String(p.cid||'0'); catState.name=String(p.name||catState.cid);
+  var cid=String(p.cid||'0');
+  var keepTime=(catState.cid===cid && lastPrevRoutePath==='/list');
+  if(!keepTime) catState.time='all';
+  catState.cid=cid; catState.name=String(p.name||catState.cid);
   var html='<div class="section-title">分类：'+esc(catState.name)+'</div><div class="section-title">时间范围</div>';
   CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'')+'</button>'; });
   html+='<div class="section-title">排序方式</div>'
@@ -1425,7 +1457,7 @@ function refreshCatTimeUI(){
     if(el) el.textContent=t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'');
   });
 }
-window.pickCatTime=function(t){ catState.time=t; refreshCatTimeUI(); openCategoryList('mv'); };
+window.pickCatTime=function(t){ catState.time=t||'all'; refreshCatTimeUI(); };
 window.openCategoryList=function(order){
   nav('/list',{type:'category',cid:catState.cid,order:order,time:catState.time||'all',title:'分类筛选：'+catState.name,page:'1'});
 };
@@ -1554,19 +1586,28 @@ async function renderHotTags(seq){
 }
 
 /* ----------------------------- 通用列表页 ----------------------------- */
+var listPageSizeMem=Object.create(null);
+function listPageKey(p){
+  return [p.type||'latest',p.q||'',p.tag||'',p.cid||'',p.order||'',p.time||'',p.wtype||'',p.author||'',p.folder||'',p.title||''].join('|');
+}
 async function fetchListPage(p, page){
   var type=p.type||'latest';
-  var d;
-  if(type==='latest'){ d=await api.latest(page); return pageFromObj(d,page); }
-  if(type==='random'){ d=await api.random(); return pageFromObj(d,1); }
-  if(type==='search'){ d=await api.search(p.q||'', parseInt(p.tag||'0',10), page, 'mr','all'); return pageFromObj(d,page); }
-  if(type==='category'){ d=await api.categoriesFilter(page, p.cid||'0', p.order||'mr', p.time||'all'); return pageFromObj(d,page); }
-  if(type==='week'){ d=await api.weekFilter('', p.wtype||'manga', page); return pageFromObj(d,page); }
-  if(type==='favorites'){ d=await api.favoriteFolder(page, p.folder||'0', 'mr'); return pageFromObj(d,page); }
-  if(type==='tracking'){ d=await api.trackingList(page); return pageFromObj(d,page); }
   if(type==='history'){ return await fetchHistoryPage(page, false); }
-  if(type==='author'){ d=await api.search(p.author||'', 2, page, 'mr','all'); return pageFromObj(d,page); }
-  throw new Error('未知列表类型');
+  var pk=listPageKey(p);
+  var pageSizeHint=listPageSizeMem[pk]||0;
+  var d;
+  if(type==='latest'){ d=await api.latest(page); }
+  else if(type==='random'){ d=await api.random(); }
+  else if(type==='search'){ d=await api.search(p.q||'', parseInt(p.tag||'0',10), page, 'mr','all'); }
+  else if(type==='category'){ d=await api.categoriesFilter(page, p.cid||'0', p.order||'mr', p.time||'all'); }
+  else if(type==='week'){ d=await api.weekFilter('', p.wtype||'manga', page); }
+  else if(type==='favorites'){ d=await api.favoriteFolder(page, p.folder||'0', 'mr'); }
+  else if(type==='tracking'){ d=await api.trackingList(page); }
+  else if(type==='author'){ d=await api.search(p.author||'', 2, page, 'mr','all'); }
+  else { throw new Error('未知列表类型'); }
+  var res=pageFromObj(d, page, pageSizeHint || (page>1?20:0));
+  if(page===1 && res.items.length>0) listPageSizeMem[pk]=res.items.length;
+  return res;
 }
 async function renderList(seq,p){
   var title=p.title||'列表'; var page=parseInt(p.page||'1',10)||1; var type=p.type||'latest';
@@ -1577,6 +1618,8 @@ async function renderList(seq,p){
     var res=await fetchListPage(p,page);
     if(isStale(seq)) return;
     var total=res.total>0?res.total:res.items.length;
+    var pageSize=parseInt(res.pageSize,10)||0;
+    var maxPages=(res.total>0 && pageSize>0)?Math.max(1,Math.ceil(res.total/pageSize)):0;
     var html='<div class="list-head">'+esc(title+'  |  第 '+page+' 页  |  共 '+total+' 条')+'</div>';
     if(!res.items.length) html+='<div class="empty-box">暂无内容</div>';
     res.items.forEach(function(it,idx){
@@ -1589,7 +1632,7 @@ async function renderList(seq,p){
       html+='<div class="two-col">';
       if(page>1){ var prev=Object.assign({},p,{page:String(page-1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',prev))+'">上一页</button>'; }
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
-      html+='</div>'+pagerJumpHTML('/list', p);
+      html+='</div>'+pagerJumpHTML('/list', p, maxPages);
     }
     html+='<button class="tool-btn refresh-btn" onclick="refreshListPage()">↻ 刷新</button>';
     $view.innerHTML=html;
@@ -1690,8 +1733,12 @@ function saveProgress(id,ch,pg){ store.set('jm_progress_'+id, JSON.stringify({ch
 function openAuthorWorks(firstAuthor){
   nav('/list',{type:'author',author:firstAuthor,title:'作者作品（'+firstAuthor+'）',page:'1'});
 }
+var favoriteBusy=Object.create(null);
 function toggleFavoriteFor(aid, fav){
+  aid=String(aid);
   requireLogin(async function(){
+    if(favoriteBusy[aid]) return;
+    favoriteBusy[aid]=true;
     try {
       toast('正在处理');
       var type=await api.toggleFavorite(aid);
@@ -1701,6 +1748,7 @@ function toggleFavoriteFor(aid, fav){
       else { nowFav=!fav; toast('操作完成'); }
       updateDetailFavoriteUI(aid, nowFav);
     } catch(e){ toast('操作失败：'+(e.message||e)); }
+    finally { delete favoriteBusy[aid]; }
   });
 }
 
@@ -1744,7 +1792,7 @@ async function renderComments(seq,p){
       if(list.length>=20) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
       html+='</div>'+pagerJumpHTML('/comments',{aid:aid},total>0?Math.max(1,Math.ceil(total/20)):0);
     }
-    html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
@@ -1771,8 +1819,7 @@ function renderTheme(seq){
   $view.innerHTML='<div class="section-title">主题选择</div>'
     +'<div class="gate-note">主题会应用到首页、设置和阅读器，并保存在本机。</div>'
     +card('dark','深色蓝','深色背景，蓝色系配色，夜间阅读更舒适。','dark')
-    +card('pink','淡粉色','浅粉色背景，粉色系配色，柔和明亮。','pink')
-    +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    +card('pink','淡粉色','浅粉色背景，粉色系配色，柔和明亮。','pink');
 }
 window.setTheme=function(t){
   t=normTheme(t); store.set('jm_theme',t); applyTheme(t);
@@ -2126,7 +2173,8 @@ async function renderReader(seq, p){
       mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), scrolling:false,
-      slots:[], scrollTimer:null, prefetchTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null
+      slots:[], scrollTimer:null, prefetchTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null,
+      backHash:(lastPrevRoutePath==='/detail' && lastPrevRouteHash)?lastPrevRouteHash:''
     };
     reader=r;
     buildReaderShell(r);
@@ -2187,7 +2235,7 @@ function buildReaderShell(r){
     +'<div class="reader-bar top"><div class="reader-title-group"><button class="reader-btn" onclick="readerBack()" aria-label="返回">'+READER_ICONS.back+'</button><div class="reader-title"><div class="t-manga" id="readerMangaTitle"></div><div class="t-chapter" id="readerTitle"></div></div></div>'
     +'<div class="reader-actions"><button class="reader-btn" onclick="openReaderChapters()" aria-label="章节列表" title="章节列表">'+READER_ICONS.list+'</button><button class="reader-btn" onclick="openReaderSettings()" aria-label="阅读设置" title="阅读设置">'+READER_ICONS.gear+'</button></div></div>'
     +'<div class="reader-bar bottom"><button class="reader-btn" id="rPrevCh" onclick="readerPrevChapter()" aria-label="上一话" title="上一话">'+READER_ICONS.prev+'</button><button class="reader-counter" id="rProgressCount" onclick="readerJumpPrompt()">0 / 0</button><input type="range" id="rSlider" class="reader-slider" min="0" max="0" value="0" step="1" oninput="readerSeek(this.value)" onchange="readerSeekEnd(this.value)" aria-label="阅读进度"><button class="reader-btn" id="rNextCh" onclick="readerNextChapter()" aria-label="下一话" title="下一话">'+READER_ICONS.next+'</button></div>'
-    +'<div class="reader-overlay" id="readerOverlay"><div class="spinner"></div><div id="readerOverlayText">正在加载章节</div><button class="tool-btn hidden" id="readerRetry" onclick="retryReaderChapter()">重试</button></div>'
+    +'<div class="reader-overlay" id="readerOverlay"><div class="spinner"></div><div id="readerOverlayText">正在加载章节</div><button class="tool-btn hidden" id="readerRetry" onclick="retryReaderChapter()">重试</button><button class="tool-btn yellow" id="readerOverlayBack" onclick="readerBack()">返回</button></div>'
     +'<div class="ny-sheet-mask" id="readerSheetMask" onclick="if(event.target===this)closeReaderSheet()"><div class="ny-sheet" id="readerSheet"></div></div>'
     +'</div>';
   r.root=$('readerRoot'); r.scrollEl=$('readerScroll'); r.pagesEl=$('readerPages'); r.overlay=$('readerOverlay');
@@ -2287,13 +2335,19 @@ window.openReaderChapters=function(){
   var h='<div class="ny-sheet-head"><span>章节列表</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>';
   for(var i=0;i<r.chapters.length;i++){
     var c=r.chapters[i]||{};
-    h+='<button type="button" class="ny-chapter-item'+(i===r.chapterIdx?' on':'')+'" onclick="readerGoChapter('+i+')"><span>'+(c.name||('第'+(i+1)+'话'))+'</span><span class="num">'+(i+1)+' / '+r.chapters.length+'</span></button>';
+    var cname=esc(String(c.name||('第'+(i+1)+'话')));
+    h+='<button type="button" class="ny-chapter-item'+(i===r.chapterIdx?' on':'')+'" onclick="readerGoChapter('+i+')"><span>'+cname+'</span><span class="num">'+(i+1)+' / '+r.chapters.length+'</span></button>';
   }
   sheet.innerHTML=h;
   mask.classList.add('open');
 };
 window.readerGoChapter=function(i){
-  if(!reader) return; closeReaderSheet(); openChapter(reader,i,0,false);
+  if(!reader) return;
+  i=parseInt(i,10);
+  if(!isFinite(i) || i<0 || i>=reader.chapters.length) return;
+  closeReaderSheet();
+  if(i===reader.chapterIdx) return;
+  openChapter(reader,i,0,false);
 };
 window.readerSetMode=function(m){
   if(!reader) return; m=normReaderMode(m); if(m===reader.mode) return;
@@ -2421,6 +2475,7 @@ async function openChapter(r, idx, startPage, initial){
     r.decodeAid=meta&&meta.aid?String(meta.aid):String(ch.id);
     r.pageIdx=Math.max(0,Math.min(imgs.length-1,startPage||0));
     r.loadingChapter=false;
+    r.failedChapterIdx=null; r.failedStartPage=0;
     renderReaderSlots(r);
     updateReaderChrome(r);
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
@@ -2434,10 +2489,17 @@ async function openChapter(r, idx, startPage, initial){
   } catch(e){
     if(reader!==r || r.generation!==gen) return;
     r.loadingChapter=false;
+    r.failedChapterIdx=idx; r.failedStartPage=startPage||0;
     showReaderOverlay('章节加载失败：'+((e&&e.message)||e), true);
   }
 }
-window.retryReaderChapter=function(){ if(reader) openChapter(reader, reader.chapterIdx||0, reader.pageIdx||0, true); };
+window.retryReaderChapter=function(){
+  if(!reader) return;
+  var hasFailed=(reader.failedChapterIdx!==null && reader.failedChapterIdx!==undefined);
+  var idx=hasFailed?reader.failedChapterIdx:(reader.chapterIdx||0);
+  var page=hasFailed?(reader.failedStartPage||0):(reader.pageIdx||0);
+  openChapter(reader,idx,page,true);
+};
 function syncReaderScrollBaseline(r){
   if(!r || !r.scrollEl) return;
   r.lastScrollTarget=r.scrollEl;
@@ -2720,7 +2782,8 @@ async function renderPageTiles(r,index,decoded,gen){
   imgs.forEach(function(im){ stack.appendChild(im); });
   slot.innerHTML=''; slot.appendChild(stack);
   if(paged) fitPagedStack(r, slot, stack, decoded.width/Math.max(1,decoded.height));
-  if(paged && r.fit==='WIDTH' && index===r.images.length-1 && r.chapters && r.chapterIdx<r.chapters.length-1){
+  if(paged && index===r.images.length-1 && r.chapters && r.chapterIdx<r.chapters.length-1){
+    slot.classList.add('has-next');
     var nextWrap=document.createElement('div');
     nextWrap.className='reader-next-wrap in-page';
     nextWrap.innerHTML='<button class="tool-btn pink reader-next-btn" onclick="readerNextChapter()">下一话</button>';
@@ -2761,7 +2824,13 @@ function showPageError(r,index,e){
   slot.style.height=r.mode==='WEBTOON'?(Math.max(300,Math.round(w*0.7))+'px'):'';
   slot.innerHTML='<div class="page-placeholder page-error"><span>第 '+(index+1)+' 页加载失败</span><span class="page-error-sub">'+esc(friendlyPageError(e))+'</span><button class="mini-btn page-error-btn" data-error-index="'+index+'">重试</button></div>';
 }
-window.readerBack=function(){ if(reader && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); var id=reader?reader.aid:''; if(id) nav('/detail',{id:id}); else nav('/home'); };
+window.readerBack=function(){
+  var saved=reader;
+  if(saved && saved.images.length) saveProgress(saved.aid,saved.chapterIdx,saved.pageIdx);
+  var id=saved?saved.aid:'';
+  if(saved && saved.backHash){ history.back(); return; }
+  if(id) nav('/detail',{id:id}); else nav('/home');
+};
 window.readerPrevPage=function(){ stepReaderPage(-1); };
 window.readerNextPage=function(){ stepReaderPage(1); };
 window.readerSeek=function(v){
@@ -2856,7 +2925,11 @@ function boot(){
     gateReady=true;
     var r=parseHash();
     if(r.path==='/'||r.path==='/gate') renderGate(viewSeq);
-  }).catch(function(){ gateReady=true; });
+  }).catch(function(){
+    gateReady=true;
+    var r=parseHash();
+    if(r.path==='/'||r.path==='/gate') renderGate(viewSeq);
+  });
 }
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 
