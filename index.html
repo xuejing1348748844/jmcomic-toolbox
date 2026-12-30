@@ -70,7 +70,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .tool-btn.yellow{color:var(--yellow);}
 .tool-btn.pink{color:var(--pink);}
 .tool-btn.red{color:var(--red);}
-.tool-btn.gray{color:var(--gray);}
 .tool-btn:disabled{opacity:.45;}
 .theme-card{display:flex;align-items:center;gap:12px;width:100%;margin:8px 0;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--white);text-align:left;}
 .theme-card.on{border-color:var(--cyan);box-shadow:0 0 0 2px var(--accent-soft);}
@@ -94,7 +93,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .info-card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;}
 .gray-text{color:var(--gray);}
 .small{font-size:12.5px;line-height:1.5;}
-.mt6{margin-top:6px;}.mt10{margin-top:10px;}.mb6{margin-bottom:6px;}
+.mt6{margin-top:6px;}
 .input{width:100%;font-size:16px;color:var(--white);background:var(--card2);border:1px solid transparent;border-radius:9px;padding:12px;outline:none;}
 .input:focus{border-color:var(--input-focus);}
 .input::placeholder{color:var(--gray);}
@@ -185,7 +184,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-root.controls-hidden .reader-bar,.reader-root.controls-hidden .reader-progress{opacity:0;visibility:hidden;pointer-events:none;}
 .reader-root.controls-hidden .reader-bar.top{transform:translateY(-12px);}
 .reader-root.controls-hidden .reader-bar.bottom{transform:translateX(-50%) translateY(12px);}
-.reader-root.controls-hidden .reader-bar.top{pointer-events:none;}
 
 /* Paged / Paged RTL: full-viewport scroll-snap track, like Nyora Web */
 .reader-root.mode-paged .reader-scroll{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;}
@@ -235,7 +233,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 }
 .reader-overlay{position:absolute;inset:0;z-index:30;background:var(--reader-overlay);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--ny-muted);font-size:14px;line-height:1.5;}
 .reader-overlay .tool-btn{max-width:220px;}
-.help-card{font-size:14px;line-height:1.65;color:var(--white);white-space:pre-wrap;}
 .profile-line{font-size:15px;line-height:1.5;margin-top:6px;}
 .comment-user{color:var(--pink);font-size:13px;font-weight:600;margin-bottom:4px;}
 .comment-text{color:var(--white);font-size:15px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}
@@ -566,8 +563,15 @@ function decodeResp(data, ts, secret){
 /* ----------------------------- 通用工具 ----------------------------- */
 function $(id){ return document.getElementById(id); }
 function esc(v){ return String(v===null||v===undefined?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
-function encForm(obj){ return Object.keys(obj).filter(function(k){return obj[k]!==null&&obj[k]!==undefined;}).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(obj[k]);}).join('&'); }
-function encQuery(params){ return Object.keys(params||{}).filter(function(k){return params[k]!==null&&params[k]!==undefined&&params[k]!=='';}).map(function(k){return encodeURIComponent(k)+'='+encodeURIComponent(params[k]);}).join('&'); }
+function encForm(obj){ return encodeParams(obj,false); }
+function encQuery(params){ return encodeParams(params,true); }
+function encodeParams(obj, dropEmpty){
+  var src=obj||{};
+  return Object.keys(src).filter(function(k){
+    var v=src[k];
+    return v!==null && v!==undefined && (!dropEmpty || v!=='');
+  }).map(function(k){ return encodeURIComponent(k)+'='+encodeURIComponent(src[k]); }).join('&');
+}
 function joinAuthors(v){
   if(v===null||v===undefined) return '';
   if(Array.isArray(v)) return v.map(function(x){return String(x===null||x===undefined?'':x).trim();}).filter(function(x){return x&&x!=='null';}).join(', ');
@@ -588,8 +592,6 @@ function parseJmId(input){
   if(m) return m[1];
   return s.replace(/[^0-9]/g,'');
 }
-function targetWidthForQuality(q){ return 960; }
-function normQuality(q){ return 'high'; }
 function toast(msg){
   if(!msg) return;
   var t=$('toast'); if(!t) return;
@@ -624,16 +626,27 @@ function messageModal(title, message, button){
     $('modalOk').onclick=function(){ var r=modalResolve; modalResolve=null; $('modalLayer').classList.remove('show'); $('modalBox').innerHTML=''; if(r) r(true); };
   });
 }
+function normalizeImageHost(host){
+  return String(host||'').trim().replace(/^https?:\/\//i,'').replace(/\/.*$/,'');
+}
+function mergedImageHosts(){
+  var out=[];
+  imgHosts.concat(DEFAULT_IMG_HOSTS).forEach(function(h){
+    h=normalizeImageHost(h);
+    if(h && out.indexOf(h)<0) out.push(h);
+  });
+  return out;
+}
 function setImageHost(host){
-  var h=String(host||'').trim().replace(/^https?:\/\//i,'').replace(/\/.*$/,'');
+  var h=normalizeImageHost(host);
   if(!h) return;
-  imgHosts=imgHosts.filter(function(x){return x!==h;}); imgHosts.unshift(h);
+  imgHosts=imgHosts.filter(function(x){return normalizeImageHost(x)!==h;}); imgHosts.unshift(h);
   if(imgHosts.length>16) imgHosts.length=16;
   store.set('jm_img_hosts', imgHosts.join('\n'));
 }
 function coverCandidates(id){
-  var list=[]; var hosts=imgHosts.concat(DEFAULT_IMG_HOSTS).filter(function(v,i,a){return v&&a.indexOf(v)===i;});
-  hosts.forEach(function(h){ list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'.jpg'); list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'_3x4.jpg'); });
+  var list=[];
+  mergedImageHosts().forEach(function(h){ list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'.jpg'); list.push('https://'+h+'/media/albums/'+encodeURIComponent(id)+'_3x4.jpg'); });
   return list;
 }
 function coverHTML(id, cls){
@@ -654,6 +667,13 @@ function hydrateCovers(root){
 function loadingHTML(text, sub){
   return '<div class="loading-box"><div class="spinner"></div><div>'+esc(text||'正在加载')+'</div><div class="small">'+esc(sub||'请稍候…')+'</div></div>';
 }
+function errorHTML(title, err, withBack){
+  var msg=(err&&err.message)?err.message:String(err||'');
+  return '<div class="error-box"><div class="title">'+esc(title||'加载失败')+'</div>'+esc(msg)
+    +'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button>'
+    +(withBack?'<button class="tool-btn yellow" onclick="goBack()">返回</button>':'')
+    +'</div></div>';
+}
 
 /* ----------------------------- API 层 ----------------------------- */
 function logoutState(clearSaved){
@@ -661,6 +681,11 @@ function logoutState(clearSaved){
   if(clearSaved){ auth.username=''; auth.savedUser=''; auth.savedPass=''; store.remove('jm_user'); store.remove('jm_pass'); }
 }
 
+function signedHeaders(ts, secret, withAuth){
+  var headers={ 'token': md5(''+ts+secret), 'tokenparam': ts+','+APP_VERSION };
+  if(withAuth && auth.jwt) headers['Authorization']='Bearer '+auth.jwt;
+  return headers;
+}
 async function apiRequest(path, opts){
   opts = opts || {};
   var params = opts.params || null, form = opts.form || null;
@@ -669,17 +694,14 @@ async function apiRequest(path, opts){
   for(var i=0;i<tried.length;i++){
     var base=tried[i];
     var ts=Math.floor(Date.now()/1000);
-    var token=md5(''+ts+secret);
     var url=base+path;
     if(params){ var q=encQuery(params); if(q) url+='?'+q; }
-    var headers = { 'token': token, 'tokenparam': ts+','+APP_VERSION };
-    if(withAuth && auth.jwt && path!=='/login') headers['Authorization']='Bearer '+auth.jwt;
+    var headers = signedHeaders(ts, secret, withAuth && path!=='/login');
     var method='GET', body=null;
     if(form){ method='POST'; headers['Content-Type']='application/x-www-form-urlencoded'; body=encForm(form); }
     var ctrl = new AbortController(); var timer=setTimeout(function(){ try{ctrl.abort();}catch(e){} }, 22000);
     try {
       var resp = await fetch(url, { method: method, headers: headers, body: body, signal: ctrl.signal, credentials:'omit', cache:'no-store' });
-      clearTimeout(timer);
       if(resp.status>=500) throw new Error('服务器异常 HTTP '+resp.status);
       if(resp.status===404) throw new Error('未找到资源 (404)');
       if(!resp.ok) throw new Error('请求失败 HTTP '+resp.status);
@@ -694,6 +716,7 @@ async function apiRequest(path, opts){
       if(cnum===401){ logoutState(false); throw new Error('登录状态已失效，请重新登录'); }
       if(cnum!==200){ var msg=map.msg||map.message||('请求失败 code='+cnum); throw new Error(String(msg)); }
       if(domains[0]!==base){ domains=domains.filter(function(d){return d!==base;}); domains.unshift(base); store.set('jm_domains',domains.join('\n')); }
+      clearTimeout(timer);
       return map;
     } catch(e){
       clearTimeout(timer);
@@ -799,11 +822,9 @@ var api = {
     var sid='220980', aid=String(photoId), okMeta=false;
     try {
       var ts=Math.floor(Date.now()/1000);
-      var token=md5(''+ts+CONTENT_SECRET);
       var base=domains[0];
       var url=base+'/chapter_view_template?'+encQuery({id:String(photoId),mode:'vertical',page:'0',app_img_shunt:'1',express:'off',v:String(ts)});
-      var headers={'token':token,'tokenparam':ts+','+APP_VERSION};
-      if(auth.jwt) headers['Authorization']='Bearer '+auth.jwt;
+      var headers=signedHeaders(ts, CONTENT_SECRET, !!auth.jwt);
       var ctrl=new AbortController(); var timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},3500);
       var resp=await fetch(url,{headers:headers,signal:ctrl.signal,credentials:'omit',cache:'no-store'});
       clearTimeout(timer);
@@ -834,13 +855,31 @@ var api = {
   updateFavoriteTags: async function(action,tags){ return await apiPostObj('/tags_favorite_update',{type:action,tags:tags}); }
 };
 
-function qualityWidth(q){ return 960; }
+/* 仅保留高画质：统一输出宽度与缓存标识，避免旧的多画质分支散落各处 */
+var PAGE_TARGET_WIDTH=960;
+var PAGE_CACHE_QUALITY='high';
+async function getAlbumCached(id){
+  var album=albumCache.get(id);
+  if(album) return album;
+  var cached=cacheRead('jm_c_album_'+id, 30*60*1000);
+  if(cached && cached.value){
+    album=cached.value;
+    albumCache.set(id,album);
+    if(!cached.fresh){ api.album(id).then(function(a){ albumCache.set(id,a); cacheWrite('jm_c_album_'+id,a); }).catch(function(){}); }
+    return album;
+  }
+  album=await api.album(id);
+  albumCache.set(id,album);
+  cacheWrite('jm_c_album_'+id,album);
+  return album;
+}
 
 /* ----------------------------- 路由与页面壳 ----------------------------- */
 var viewSeq=0;
 var albumCache=new Map();
 var gateReady=false, gateShowForm=false, loginShowForm=false, pendingAction=null;
-var catState={cid:'0', name:''};
+var catState={cid:'0', name:'', time:'all'};
+var CAT_TIME_RANGES=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
 var $view, $headerTitle, $btnBack, $btnHome;
 
 function parseHash(){
@@ -941,10 +980,6 @@ async function performLogin(u,p,successCb){
     if(act) setTimeout(function(){ try{act();}catch(e){} }, 60);
   } catch(e){ toast('操作失败：'+(e.message||e)); }
 }
-function setAuthFields(){
-  var u=$('gateUser')||$('loginUser'), p=$('gatePass')||$('loginPass');
-  if(u) u.value=auth.savedUser||auth.username||''; if(p) p.value=auth.savedPass||'';
-}
 async function doGateLogin(){
   var u=$('gateUser'), p=$('gatePass'); if(!u||!p) return;
   await performLogin(u.value,p.value,function(){ nav('/home'); });
@@ -998,7 +1033,6 @@ async function renderRoute(){
       case '/folders': renderFolders(seq); break;
       case '/favTags': renderFavTags(seq); break;
       case '/profile': renderProfile(seq); break;
-      case '/help': renderHelp(seq); break;
       case '/theme': renderTheme(seq); break;
       default: nav('/home'); break;
     }
@@ -1007,6 +1041,12 @@ async function renderRoute(){
 function isStale(seq){ return seq!==viewSeq; }
 
 /* ----------------------------- 启动页 / 登录页 ----------------------------- */
+function loginFormHTML(prefix, switching, submitFn){
+  return '<div class="section-title">'+(switching?'切换账号':'登录账号')+'</div>'
+    +'<div class="gate-note">'+(switching?'当前账号：'+esc(auth.username||'')+'，登录新账号后将切换。':'账号和密码只保存在本机。')+'</div>'
+    +'<div class="info-card"><input id="'+prefix+'User" class="input" type="text" autocomplete="username" placeholder="用户名" value="'+esc(auth.savedUser||auth.username||'')+'"><div style="height:10px;"></div><input id="'+prefix+'Pass" class="input" type="password" autocomplete="current-password" placeholder="密码" value="'+esc(auth.savedPass||'')+'"></div>'
+    +'<button class="tool-btn" onclick="'+submitFn+'()">登录并保存账号</button>';
+}
 function renderGate(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
   if(!gateReady){
@@ -1018,10 +1058,7 @@ function renderGate(seq){
     return;
   }
   var switching=!!auth.jwt;
-  $view.innerHTML='<div class="section-title">'+(switching?'切换账号':'登录账号')+'</div>'
-    +(switching?'<div class="gate-note">当前账号：'+esc(auth.username||'')+'，登录新账号后将切换。</div>':'<div class="gate-note">账号和密码只保存在本机。</div>')
-    +'<div class="info-card"><input id="gateUser" class="input" type="text" autocomplete="username" placeholder="用户名" value="'+esc(auth.savedUser||auth.username||'')+'"><div style="height:10px;"></div><input id="gatePass" class="input" type="password" autocomplete="current-password" placeholder="密码" value="'+esc(auth.savedPass||'')+'"></div>'
-    +'<button class="tool-btn" onclick="doGateLogin()">登录并保存账号</button>'
+  $view.innerHTML=loginFormHTML('gate',switching,'doGateLogin')
     +(auth.jwt?'':'<button class="tool-btn yellow" onclick="doGuestEnter()">无账号进入</button>')
     +(switching?'<button class="tool-btn red" onclick="doLogoutKeepSaved()">退出登录（保留已保存账号密码）</button><button class="tool-btn" onclick="doReturnCurrent()">返回当前账号</button>':'');
   bindEnter('gatePass', doGateLogin);
@@ -1043,10 +1080,7 @@ function renderLoginPage(seq){
     return;
   }
   var switching=!!auth.jwt;
-  $view.innerHTML='<div class="section-title">'+(switching?'切换账号':'登录账号')+'</div>'
-    +'<div class="gate-note">'+(switching?'当前账号：'+esc(auth.username||'')+'，登录新账号后将切换。':'账号和密码只保存在本机。')+'</div>'
-    +'<div class="info-card"><input id="loginUser" class="input" type="text" autocomplete="username" placeholder="用户名" value="'+esc(auth.savedUser||auth.username||'')+'"><div style="height:10px;"></div><input id="loginPass" class="input" type="password" autocomplete="current-password" placeholder="密码" value="'+esc(auth.savedPass||'')+'"></div>'
-    +'<button class="tool-btn" onclick="doLoginForm()">登录并保存账号</button>'
+  $view.innerHTML=loginFormHTML('login',switching,'doLoginForm')
     +(switching?'<button class="tool-btn red" onclick="doLogoutKeepSaved()">退出登录（保留已保存账号密码）</button><button class="tool-btn" onclick="doSwitchAccount()">返回当前账号</button>':'')
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
   bindEnter('loginPass', doLoginForm);
@@ -1095,7 +1129,6 @@ window.openRandom=function(){ nav('/list',{type:'random',title:'随机推荐',pa
 window.openWeekChoose=function(){ nav('/week'); };
 window.openCategories=function(){ nav('/categories'); };
 window.openHotTags=function(){ nav('/hotTags'); };
-window.openHelp=function(){ nav('/help'); };
 window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favorites',folder:'0',fname:'全部收藏',title:'我的收藏 · 全部收藏',page:'1'}); }); };
 window.doFolders=function(){ requireLogin(function(){ nav('/folders'); }); };
 window.doFavTags=function(){ requireLogin(function(){ nav('/favTags'); }); };
@@ -1179,15 +1212,14 @@ async function renderCategories(seq){
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 function renderCategory(seq,p){
   setShell('分类筛选');
   catState.cid=String(p.cid||'0'); catState.name=String(p.name||catState.cid);
-  var times=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
   var html='<div class="section-title">分类：'+esc(catState.name)+'</div><div class="section-title">时间范围</div>';
-  times.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(catState.time===t[1]?'  ✓':'')+'</button>'; });
+  CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(catState.time===t[1]?'  ✓':'')+'</button>'; });
   html+='<div class="section-title">排序方式</div>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mr\')">最新</button>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mv\')">最多浏览</button>'
@@ -1195,15 +1227,11 @@ function renderCategory(seq,p){
     +'<button class="tool-btn" onclick="openCategoryList(\'mp\')">最多评论</button>'
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
   $view.innerHTML=html;
-  // 保留当前时间选择（默认为 all）
-  if(!catState.time) catState.time='all';
-  refreshCatTimeUI();
 }
 function refreshCatTimeUI(){
-  var times=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
-  times.forEach(function(t){
-    var a=document.querySelectorAll('#view .tool-btn');
-    for(var i=0;i<a.length;i++){ if(a[i].getAttribute('onclick') && a[i].getAttribute('onclick').indexOf("pickCatTime('"+t[1]+"')")>=0){ a[i].textContent=t[0]+(catState.time===t[1]?'  ✓':''); } }
+  CAT_TIME_RANGES.forEach(function(t){
+    var el=$('catTime_'+t[1]);
+    if(el) el.textContent=t[0]+(catState.time===t[1]?'  ✓':'');
   });
 }
 window.pickCatTime=function(t){ catState.time=t; refreshCatTimeUI(); openCategoryList('mv'); };
@@ -1230,7 +1258,7 @@ async function renderHotTags(seq){
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 
@@ -1277,7 +1305,7 @@ async function renderList(seq,p){
     hydrateCovers($view);
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div><button class="tool-btn yellow" onclick="goBack()">返回</button></div>';
+    $view.innerHTML=errorHTML('加载失败',e,true);
   }
 }
 
@@ -1287,25 +1315,14 @@ async function renderDetail(seq,p){
   setShell('本子详情');
   $view.innerHTML=loadingHTML('正在加载内容');
   try {
-    var album=albumCache.get(id);
-    var cachedAlbum=album?null:cacheRead('jm_c_album_'+id, 30*60*1000);
-    if(!album && cachedAlbum){
-      album=cachedAlbum.value;
-      if(!cachedAlbum.fresh){ api.album(id).then(function(a){ albumCache.set(id,a); cacheWrite('jm_c_album_'+id,a); }).catch(function(){}); }
-    }
-    if(!album){
-      album=await api.album(id);
-      albumCache.set(id,album);
-      cacheWrite('jm_c_album_'+id,album);
-    }
+    var album=await getAlbumCached(id);
     if(isStale(seq)) return;
     var aid=String(album.id!==undefined&&album.id!==null?album.id:id);
-    albumCache.set(aid,album);
-    if(aid!==id) cacheWrite('jm_c_album_'+aid,album);
+    if(aid!==id){ albumCache.set(aid,album); cacheWrite('jm_c_album_'+aid,album); }
     renderDetailHTML(album, aid);
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button><button class="tool-btn yellow" onclick="goBack()">返回</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,true);
   }
 }
 function renderDetailHTML(album,aid){
@@ -1396,7 +1413,7 @@ async function renderFolders(seq){
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 window.doFolderAction=async function(type){
@@ -1429,7 +1446,7 @@ async function renderFavTags(seq){
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 window.doFavTagAction=async function(action){
@@ -1471,7 +1488,7 @@ async function renderComments(seq,p){
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML='<div class="error-box"><div class="title">加载失败</div>'+esc(e.message||e)+'<div style="margin-top:12px;"><button class="tool-btn" onclick="renderRoute()">重试</button></div></div>';
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 window.doPostComment=function(aid){
@@ -1480,10 +1497,6 @@ window.doPostComment=function(aid){
     try { await api.sendComment(aid,text); toast('评论已发表'); nav('/comments',{aid:aid,page:'1'}); } catch(e){ toast('操作失败：'+(e.message||e)); }
   });
 };
-function renderHelp(seq){
-  setShell('下载目录与说明');
-  $view.innerHTML='<div class="section-title">下载目录</div><div class="info-card help-card">网页版请直接在线阅读（浏览器版不支持离线下载到本机目录）。</div><button class="tool-btn yellow" onclick="goBack()">返回</button>';
-}
 function renderTheme(seq){
   setShell('主题选择');
   if(isStale(seq)) return;
@@ -1546,6 +1559,62 @@ function calcScrambleNum(scrambleId, hashAid, filename){
   return num*2+2;
 }
 
+var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000;
+function raceImageHosts(photoId, filename, hosts){
+  return new Promise(function(resolve){
+    var done=false, pending=hosts.length, entries=[], lastErr=null;
+    function finish(res){
+      if(done) return; done=true;
+      entries.forEach(function(en){
+        try{ clearTimeout(en.timer); }catch(e){}
+        try{ en.ctrl.abort(); }catch(e){}
+      });
+      resolve(res);
+    }
+    function fail(hi,msg){
+      var en=entries[hi];
+      if(!en || en.settled || done) return;
+      en.settled=true;
+      try{ clearTimeout(en.timer); }catch(e){}
+      try{ en.ctrl.abort(); }catch(e){}
+      lastErr=new Error(msg);
+      pending--;
+      if(pending<=0) finish({error:lastErr});
+    }
+    function armTimeout(hi,en,ms,msg){
+      try{ clearTimeout(en.timer); }catch(e){}
+      en.timer=setTimeout(function(){
+        if(en.settled || done) return;
+        try{ en.ctrl.abort(); }catch(e){}
+        fail(hi,msg);
+      }, ms);
+    }
+    hosts.forEach(function(host,hi){
+      var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
+      var en={ctrl:new AbortController(), timer:null, settled:false}; entries.push(en);
+      // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
+      armTimeout(hi,en,HOST_CONNECT_TIMEOUT,'连接超时');
+      fetch(url,{credentials:'omit',signal:en.ctrl.signal,cache:'force-cache'}).then(async function(resp){
+        if(done || en.settled) return;
+        if(!resp.ok) throw new Error('HTTP '+resp.status);
+        var ct=(resp.headers.get('content-type')||'').toLowerCase();
+        if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
+        armTimeout(hi,en,HOST_DOWNLOAD_TIMEOUT,'下载超时');
+        var blob=await resp.blob();
+        if(done || en.settled) return;
+        if(blob.size<512) throw new Error('图片文件无效');
+        en.settled=true;
+        try{ clearTimeout(en.timer); }catch(e){}
+        finish({blob:blob, host:host});
+      }).catch(function(e){
+        if(done || en.settled) return;
+        var msg=(e&&e.message)?String(e.message):'网络异常';
+        if(e && (e.name==='AbortError' || msg==='Fetch is aborted' || msg==='The operation was aborted.')) msg='下载超时';
+        fail(hi,msg);
+      });
+    });
+  });
+}
 async function fetchPageBlob(photoId, filename){
   var memKey=String(photoId)+'|'+String(filename);
   if(pageBlobMem.has(memKey)) return pageBlobMem.get(memKey);
@@ -1554,69 +1623,18 @@ async function fetchPageBlob(photoId, filename){
     var cached=await idbGet('blobs',blobKey);
     if(cached && cached.size>=512){ pageBlobMem.set(memKey,cached); return cached; }
   } catch(e){}
-  var hosts=[]; imgHosts.concat(DEFAULT_IMG_HOSTS).forEach(function(h){ h=String(h||'').trim().replace(/^https?:\/\//i,'').replace(/\/.*$/,''); if(h && hosts.indexOf(h)<0) hosts.push(h); });
-  var lastErr=null, HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000;
+  var hosts=mergedImageHosts();
+  var lastErr=null;
   for(var round=0; round<2; round++){
     if(!hosts.length) break;
-    var winner=await new Promise(function(resolve){
-      var done=false, pending=hosts.length, entries=[];
-      function finish(res){
-        if(done) return; done=true;
-        entries.forEach(function(en){
-          try{ clearTimeout(en.timer); }catch(e){}
-          try{ en.ctrl.abort(); }catch(e){}
-        });
-        resolve(res);
-      }
-      function fail(hi,msg){
-        var en=entries[hi];
-        if(!en || en.settled || done) return;
-        en.settled=true;
-        try{ clearTimeout(en.timer); }catch(e){}
-        try{ en.ctrl.abort(); }catch(e){}
-        lastErr=new Error(msg);
-        pending--;
-        if(pending<=0) finish({error:lastErr});
-      }
-      function armTimeout(hi,en,ms,msg){
-        try{ clearTimeout(en.timer); }catch(e){}
-        en.timer=setTimeout(function(){
-          if(en.settled || done) return;
-          try{ en.ctrl.abort(); }catch(e){}
-          fail(hi,msg);
-        }, ms);
-      }
-      hosts.forEach(function(host,hi){
-        var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
-        var en={ctrl:new AbortController(), timer:null, settled:false}; entries.push(en);
-        // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
-        armTimeout(hi,en,HOST_CONNECT_TIMEOUT,'连接超时');
-        fetch(url,{credentials:'omit',signal:en.ctrl.signal,cache:'force-cache'}).then(async function(resp){
-          if(done || en.settled) return;
-          if(!resp.ok) throw new Error('HTTP '+resp.status);
-          var ct=(resp.headers.get('content-type')||'').toLowerCase();
-          if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
-          armTimeout(hi,en,HOST_DOWNLOAD_TIMEOUT,'下载超时');
-          var blob=await resp.blob();
-          if(done || en.settled) return;
-          if(blob.size<512) throw new Error('图片文件无效');
-          en.settled=true;
-          try{ clearTimeout(en.timer); }catch(e){}
-          finish({blob:blob, host:host});
-        }).catch(function(e){
-          if(done || en.settled) return;
-          var msg=(e&&e.message)?String(e.message):'网络异常';
-          if(e && (e.name==='AbortError' || msg==='Fetch is aborted' || msg==='The operation was aborted.')) msg='下载超时';
-          fail(hi,msg);
-        });
-      });
-    });
+    var winner=await raceImageHosts(photoId, filename, hosts);
     if(winner && winner.blob){
       setImageHost(winner.host);
       pageBlobMem.set(memKey,winner.blob);
       try{ idbPut('blobs',blobKey,winner.blob).catch(function(){}); }catch(e){}
       return winner.blob;
     }
+    if(winner && winner.error) lastErr=winner.error;
   }
   throw new Error('图片加载失败'+((lastErr&&lastErr.message)?('：'+lastErr.message):''));
 }
@@ -1797,16 +1815,12 @@ async function renderReader(seq, p){
   var albumId=String(p.id||'');
   document.body.classList.add('reader-mode');
   $view.innerHTML='<div class="reader-root"><div class="reader-overlay"><div class="spinner"></div><div>正在打开阅读</div></div></div>';
-  var album=albumCache.get(albumId);
+  var album;
   try {
-    var cachedAlbum=album?null:cacheRead('jm_c_album_'+albumId, 30*60*1000);
-    if(!album && cachedAlbum){
-      album=cachedAlbum.value;
-      if(!cachedAlbum.fresh){ api.album(albumId).then(function(a){ albumCache.set(albumId,a); cacheWrite('jm_c_album_'+albumId,a); }).catch(function(){}); }
-    }
-    if(!album){ album=await api.album(albumId); albumCache.set(albumId,album); cacheWrite('jm_c_album_'+albumId,album); }
+    album=await getAlbumCached(albumId);
     if(isStale(seq)) return;
     var aid=String(album.id!==undefined&&album.id!==null?album.id:albumId);
+    if(aid!==albumId){ albumCache.set(aid,album); cacheWrite('jm_c_album_'+aid,album); }
     var series=Array.isArray(album.series)?album.series.filter(function(x){return x&&typeof x==='object';}).slice():[];
     series.sort(function(a,b){ return (parseInt(a.sort,10)||0)-(parseInt(b.sort,10)||0); });
     var chapters=series.map(function(s,i){ return {id:String(s.id), name:String(s.name===undefined||s.name===null||String(s.name).trim()===''?('第'+(i+1)+'话'):s.name).trim()}; });
@@ -1816,10 +1830,10 @@ async function renderReader(seq, p){
     var startPg=saved?Math.max(0,saved.pg):0;
     var r={
       aid:aid, album:album, chapters:chapters, chapterIdx:startCh, photoId:'', images:[], scrambleId:'220980', decodeAid:'',
-      pageIdx:startPg, quality:normQuality(store.get('jm_quality','high')), generation:0, loadingChapter:true,
+      pageIdx:startPg, generation:0, loadingChapter:true,
       mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
-      loaded:new Map(), pending:new Set(), queue:Promise.resolve(true), scrolling:false, zoom:null, suppressClickUntil:0,
+      loaded:new Map(), pending:new Set(), scrolling:false, zoom:null, suppressClickUntil:0,
       slots:[], scrollTimer:null, prefetchTimer:null, resizeTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null
     };
     reader=r;
@@ -1829,7 +1843,7 @@ async function renderReader(seq, p){
     if(isStale(seq)) return;
     document.body.classList.remove('reader-mode');
     setShell('阅读');
-    $view.innerHTML='<div class="error-box"><div class="title">打开阅读失败</div>'+esc(e.message||e)+'<button class="tool-btn" onclick="renderRoute()">重试</button><button class="tool-btn yellow" onclick="goBack()">返回</button></div>';
+    $view.innerHTML=errorHTML('打开阅读失败',e,true);
   }
 }
 function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='WEBTOON'||m==='PAGED')?m:'PAGED'; }
@@ -2115,18 +2129,14 @@ window.readerSetWidth=function(w){
   if(reader.root) reader.root.style.setProperty('--reader-width', w+'%');
   var v=$('nyWidthVal'); if(v) v.textContent=w+'%';
 };
-window.readerSetQuality=function(q){
-  if(!reader) return; closeReaderSheet(); changeQuality(q);
-};
 window.readerJumpPrompt=function(){
   if(!reader || !reader.images || !reader.images.length) return;
   var total=reader.images.length, cur=(reader.pageIdx||0)+1;
   var v=window.prompt('跳转到第几页（1 - '+total+'）', String(cur));
   if(v===null) return;
   var n=parseInt(v,10); if(!isFinite(n)) return;
-  n=Math.max(1,Math.min(total,n)); reader.pageIdx=n-1;
-  scrollToPage(reader,reader.pageIdx,false); updateReaderChrome(reader);
-  saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); requestPage(reader,reader.pageIdx);
+  n=Math.max(1,Math.min(total,n));
+  setReaderPage(reader, n-1, true);
 };
 
 function releaseLoadedPages(r){
@@ -2249,6 +2259,26 @@ function scrollToPage(r, idx, smooth){
   var top=Math.max(0, r.scrollEl.scrollTop + slot.getBoundingClientRect().top - r.scrollEl.getBoundingClientRect().top - 4);
   try { r.scrollEl.scrollTo({top:top, behavior:smooth?'smooth':'auto'}); } catch(e){ r.scrollEl.scrollTop=top; }
 }
+function setReaderPage(r, idx, requestAfter){
+  if(!r || !r.images || !r.images.length) return;
+  idx=Math.max(0, Math.min(r.images.length-1, idx));
+  if(idx===r.pageIdx){
+    updateReaderChrome(r);
+  } else {
+    r.pageIdx=idx;
+    scrollToPage(r, idx, false);
+    updateReaderChrome(r);
+    saveProgress(r.aid, r.chapterIdx, idx);
+  }
+  if(requestAfter) requestPage(r, idx);
+}
+function stepReaderPage(delta){
+  if(!reader) return;
+  var next=(reader.pageIdx||0)+delta;
+  if(next<0){ toast('已经是第一页'); return; }
+  if(next>=reader.images.length){ toast('已经是最后一页'); return; }
+  setReaderPage(reader, next, true);
+}
 function updateVisiblePage(r){
   if(!r || !r.scrollEl || !r.slots || !r.slots.length) return;
   var best=0;
@@ -2305,7 +2335,7 @@ function onReaderIdle(r){
     if(r.pageIdx+1<r.images.length) requestPage(r, r.pageIdx+1);
   }, 320);
 }
-function tileCacheKey(pid,filename,q){ return 'tiles|'+PAGE_CACHE_VER+'|'+pid+'|'+filename+'|'+q; }
+function tileCacheKey(pid,filename){ return 'tiles|'+PAGE_CACHE_VER+'|'+pid+'|'+filename+'|'+PAGE_CACHE_QUALITY; }
 async function loadCachedTiles(key){
   try {
     var rec=await idbGet('blobs',key);
@@ -2396,8 +2426,8 @@ function requestPage(r, index){
   pumpPageQueue(r);
 }
 async function loadPageForReader(r,index,gen){
-  var q=r.quality, pid=r.photoId, filename=r.images[index];
-  var cacheKey=tileCacheKey(pid,filename,q);
+  var pid=r.photoId, filename=r.images[index];
+  var cacheKey=tileCacheKey(pid,filename);
   try {
     if(reader!==r || r.generation!==gen || r.loaded.has(index)) return;
     // 优先直接读取上次已解码/已拼接好的分片缓存，命中后跳过下载和解码
@@ -2411,7 +2441,7 @@ async function loadPageForReader(r,index,gen){
       // 后台自动排队加载全部页面；每页并发限制为 PAGE_LOAD_CONCURRENCY，解码/编码再限制为 2
       decoded=await withDecodeSlot(function(){
         if(reader!==r || r.generation!==gen) return Promise.resolve(null);
-        return decodePageToTiles(blob, num, qualityWidth(q));
+        return decodePageToTiles(blob, num, PAGE_TARGET_WIDTH);
       });
       if(!decoded) return;
     }
@@ -2436,10 +2466,7 @@ async function loadPageForReader(r,index,gen){
 }
 async function renderPageTiles(r,index,decoded,gen){
   var slot=r.slots[index];
-  if(!slot){
-    decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
-    return;
-  }
+  if(!slot){ revokeDecodedTiles(decoded); return; }
   // 先把每个分片图片真正解码完成再挂到页面上，避免 Safari 显示后异步解码时出现空白/消失再重现
   var imgs=[];
   for(var k=0;k<decoded.tiles.length;k++){
@@ -2455,11 +2482,11 @@ async function renderPageTiles(r,index,decoded,gen){
     return im.decode().catch(function(){});
   }));
   if(reader!==r || r.generation!==gen || r.loaded.has(index)){
-    decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
+    revokeDecodedTiles(decoded);
     return;
   }
   slot=r.slots[index];
-  if(!slot) return;
+  if(!slot){ revokeDecodedTiles(decoded); return; }
   var paged=r.mode!=='WEBTOON';
   var oldH=slot.offsetHeight, oldTop=slot.offsetTop, scrollTop=r.scrollEl.scrollTop;
   slot.className='page-slot loaded';
@@ -2506,49 +2533,22 @@ function showPageError(r,index,e){
   slot.innerHTML='<div class="page-placeholder page-error"><span>第 '+(index+1)+' 页加载失败</span><span class="page-error-sub">'+esc(friendlyPageError(e))+'</span><button class="mini-btn page-error-btn" data-error-index="'+index+'">重试</button></div>';
 }
 window.readerBack=function(){ if(reader && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); var id=reader?reader.aid:''; if(id) nav('/detail',{id:id}); else nav('/home'); };
-window.readerPrevPage=function(){ if(!reader) return; if(reader.pageIdx<=0){ toast('已经是第一页'); return; } reader.pageIdx--; scrollToPage(reader,reader.pageIdx,false); updateReaderChrome(reader); saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); requestPage(reader,reader.pageIdx); };
-window.readerNextPage=function(){ if(!reader) return; if(reader.pageIdx>=reader.images.length-1){ toast('已经是最后一页'); return; } reader.pageIdx++; scrollToPage(reader,reader.pageIdx,false); updateReaderChrome(reader); saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); requestPage(reader,reader.pageIdx); };
+window.readerPrevPage=function(){ stepReaderPage(-1); };
+window.readerNextPage=function(){ stepReaderPage(1); };
 window.readerSeek=function(v){
   if(!reader || !reader.images || !reader.images.length) return;
   var idx=parseInt(v,10); if(!isFinite(idx)) return;
-  idx=Math.max(0,Math.min(reader.images.length-1,idx));
-  if(idx===reader.pageIdx){ updateReaderChrome(reader); return; }
-  reader.pageIdx=idx;
-  scrollToPage(reader,idx,false);
-  updateReaderChrome(reader);
-  saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx);
+  setReaderPage(reader, idx, false);
 };
 window.readerSeekEnd=function(v){
   if(!reader || !reader.images || !reader.images.length) return;
-  window.readerSeek(v);
-  requestPage(reader,reader.pageIdx);
+  var idx=parseInt(v,10); if(!isFinite(idx)) return;
+  // 拖动过程中只跳转不请求，松手后再补请求当前页
+  setReaderPage(reader, idx, false);
+  requestPage(reader, reader.pageIdx);
 };
 window.readerPrevChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx-1,0,false); };
 window.readerNextChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx+1,0,false); };
-window.changeQuality=function(q){
-  if(!reader) return; q=normQuality(q); if(q===reader.quality) return;
-  reader.quality=q; store.set('jm_quality',q);
-  reader.generation++;
-  reader.pending.clear();
-  reader.scrolling=false;
-  clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer);
-  var scrollTop=reader.scrollEl.scrollTop, slot=reader.slots[reader.pageIdx];
-  var delta=slot?(scrollTop-slot.offsetTop):0;
-  releaseLoadedPages(reader);
-  // 重置所有页面为占位，清掉上一画质/上一代结果
-  for(var i=0;i<reader.slots.length;i++){
-    var sl=reader.slots[i];
-    sl.className='page-slot'; sl.style.aspectRatio=''; sl.style.height='';
-    if(reader.mode==='WEBTOON'){
-      var w=reader.pagesEl.clientWidth||Math.min(window.innerWidth,760)||360;
-      sl.style.height=Math.max(300,Math.round(w*1.42))+'px';
-    }
-    sl.innerHTML='<div class="page-placeholder"><span>正在加载第 '+(i+1)+' 页</span></div>';
-  }
-  if(reader.mode==='WEBTOON' && slot){ reader.scrollEl.scrollTop=Math.max(0,slot.offsetTop+delta); }
-  toast('已切换画质：高画质');
-  requestAllPages(reader);
-};
 function onWindowResize(){
   if(!reader || reader.loadingChapter || !reader.slots || !reader.slots.length) return;
   clearTimeout(readerResizeTimer);
