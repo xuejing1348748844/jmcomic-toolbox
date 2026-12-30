@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <base href="./">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="JMComic 工具箱网页版 - 在线漫画阅读">
+
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="JMComic">
+  <meta name="theme-color" content="#0B0F14">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>JMComic 工具箱</title>
+  <link rel="manifest" href="manifest.json">
+  <style>
+    html, body { margin: 0; padding: 0; background: #0B0F14; height: 100%; overflow: hidden; overscroll-behavior: none; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  </style>
+</head>
+<body>
+  <script>
+    // 浏览器原生解码 + 切片 + JPEG 压缩：避免 Flutter/CanvasKit 在 iPhone 上
+    // 解码超长整图造成纹理超限或内存暴涨（快速滑动时尤其明显）。
+    (function () {
+      window.jmDecodePageToTiles = async function (raw, num, targetWidth, maxTileHeight) {
+        var input = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        var blob = new Blob([input], { type: 'application/octet-stream' });
+        var url = URL.createObjectURL(blob);
+        var bmp = null;
+        try {
+          var img = new Image();
+          img.decoding = 'async';
+          var loaded = new Promise(function (resolve, reject) {
+            img.onload = function () { resolve(); };
+            img.onerror = function () { reject(new Error('image decode failed')); };
+          });
+          img.src = url;
+          if (img.decode) {
+            try { await img.decode(); } catch (e) { await loaded; }
+          } else {
+            await loaded;
+          }
+          var ow = img.naturalWidth, oh = img.naturalHeight;
+          if (!ow || !oh) throw new Error('bad image size');
+          var outW = ow, outH = oh;
+          if (targetWidth > 0 && targetWidth < outW) {
+            outH = Math.max(1, Math.round(outH * targetWidth / outW));
+            outW = targetWidth;
+          }
+          if (outH > 12000) {
+            outW = Math.max(1, Math.round(outW * 12000 / outH));
+            outH = 12000;
+          }
+          if (outW * outH > 8000000) {
+            var s = Math.sqrt(8000000 / (outW * outH));
+            outW = Math.max(1, Math.floor(outW * s));
+            outH = Math.max(1, Math.floor(outH * s));
+          }
+          // 尽量让浏览器在解码阶段直接缩到目标尺寸，减少原始大图的内存峰值。
+          var resized = false;
+          try {
+            if (typeof createImageBitmap === 'function') {
+              bmp = await createImageBitmap(blob, {
+                resizeWidth: outW, resizeHeight: outH, resizeQuality: 'high'
+              });
+              if (bmp && bmp.width === outW && bmp.height === outH) {
+                resized = true;
+              } else if (bmp) {
+                try { bmp.close(); } catch (e) {}
+                bmp = null;
+              }
+            }
+          } catch (e) {
+            if (bmp) { try { bmp.close(); } catch (_) {} }
+            bmp = null;
+            resized = false;
+          }
+          var source = resized ? bmp : img;
+          var sw = resized ? bmp.width : ow;
+          var sh = resized ? bmp.height : oh;
+          var tileH = maxTileHeight > 0 ? maxTileHeight : 1400;
+          var tiles = [];
+          var total = Math.max(1, Math.ceil(outH / tileH));
+          var parts = Math.max(1, num);
+          var sliceBase = Math.floor(oh / parts);
+          var sliceOver = oh % parts;
+          var scaleOut = outH / oh;
+          for (var t = 0; t < total; t++) {
+            var tileTop = t * tileH;
+            var th = Math.min(tileH, outH - tileTop);
+            var canvas = document.createElement('canvas');
+            canvas.width = outW;
+            canvas.height = th;
+            var ctx = canvas.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, outW, th);
+            ctx.imageSmoothingEnabled = true;
+            try { ctx.imageSmoothingQuality = 'high'; } catch (e) {}
+            var drawSlice = function (srcY0, srcY1, dstY0, dstY1) {
+              var ext = 0.5;
+              var oy0 = Math.max(tileTop, dstY0 - ext);
+              var oy1 = Math.min(tileTop + th, dstY1 + ext);
+              if (oy1 <= oy0) return;
+              var f0 = Math.max(0, Math.min(1, (oy0 - dstY0) / (dstY1 - dstY0)));
+              var f1 = Math.max(0, Math.min(1, (oy1 - dstY0) / (dstY1 - dstY0)));
+              var sy0 = srcY0 + f0 * (srcY1 - srcY0);
+              var sy1 = srcY0 + f1 * (srcY1 - srcY0);
+              ctx.drawImage(source, 0, sy0, sw, Math.max(0.01, sy1 - sy0),
+                0, oy0 - tileTop, outW, Math.max(0.01, oy1 - oy0));
+            };
+            if (num <= 0) {
+              drawSlice(0, sh, 0, outH);
+            } else {
+              for (var i = 0; i < num; i++) {
+                var move = sliceBase;
+                var ySrc = oh - (sliceBase * (i + 1)) - sliceOver;
+                var yDst = sliceBase * i;
+                if (i === 0) { move += sliceOver; } else { yDst += sliceOver; }
+                if (move <= 0) continue;
+                var ys = Math.max(0, Math.min(oh, ySrc));
+                var yd = Math.max(0, Math.min(oh, yDst));
+                var yeSrc = Math.max(0, Math.min(oh, ySrc + move));
+                var yeDst = Math.max(0, Math.min(oh, yDst + move));
+                if (yeSrc <= ys || yeDst <= yd) continue;
+                var dst0 = yd * scaleOut;
+                var dst1 = yeDst * scaleOut;
+                if (dst1 <= tileTop || dst0 >= tileTop + th) continue;
+                var src0 = resized ? dst0 : ys;
+                var src1 = resized ? dst1 : yeSrc;
+                drawSlice(src0, src1, dst0, dst1);
+              }
+            }
+            var outBlob = await new Promise(function (resolve) {
+              canvas.toBlob(resolve, 'image/jpeg', 0.86);
+            });
+            if (!outBlob) throw new Error('jpeg encode failed');
+            tiles.push(new Uint8Array(await outBlob.arrayBuffer()));
+            canvas.width = 0;
+            canvas.height = 0;
+          }
+          return tiles;
+        } finally {
+          try { if (bmp && bmp.close) bmp.close(); } catch (e) {}
+          try { URL.revokeObjectURL(url); } catch (e) {}
+        }
+      };
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

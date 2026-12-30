@@ -1,0 +1,23 @@
+{
+    "name": "JMComic 工具箱",
+    "short_name": "JMComic",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#0B0F14",
+    "theme_color": "#0B0F14",
+    "description": "JMComic 工具箱网页版 - 在线漫画阅读",
+    "orientation": "portrait",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        }
+    ]
+}
