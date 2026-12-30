@@ -10,6 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
+<meta name="app-version" content="20261230172101">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -241,6 +242,11 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .comment-user{color:var(--pink);font-size:13px;font-weight:600;margin-bottom:4px;}
 .comment-text{color:var(--white);font-size:15px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}
 .tag-item{padding:9px 2px;border-bottom:1px solid var(--tag-line);font-size:15px;color:var(--white);line-height:1.45;}
+
+.app-update-mask{position:fixed;inset:0;z-index:9999;background:var(--sheet-mask);display:flex;align-items:center;justify-content:center;padding:24px;}
+.app-update-box{width:min(320px,100%);background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:20px 18px;text-align:center;box-shadow:var(--shadow);}
+.app-update-text{font-size:16px;font-weight:700;color:var(--white);margin-bottom:16px;}
+.app-update-btn{width:100%;min-height:48px;margin:0;}
 </style>
 </head>
 <body>
@@ -2633,6 +2639,43 @@ window.addEventListener('orientationchange', onWindowResize);
 window.addEventListener('beforeunload', function(){ if(reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); });
 document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden' && reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); });
 
+/* ----------------------------- 版本更新检测 ----------------------------- */
+var APP_UPDATE_SHOWN=false, APP_UPDATE_TIMER=null;
+function showAppUpdatePopup(){
+  if(APP_UPDATE_SHOWN || document.getElementById('appUpdateMask')) return;
+  APP_UPDATE_SHOWN=true;
+  var mask=document.createElement('div');
+  mask.className='app-update-mask'; mask.id='appUpdateMask';
+  mask.innerHTML='<div class="app-update-box"><div class="app-update-text">版本已更新</div><button class="tool-btn pink app-update-btn" onclick="applyAppUpdate()">刷新更新</button></div>';
+  document.body.appendChild(mask);
+}
+window.applyAppUpdate=function(){
+  try {
+    var u=new URL(location.href);
+    u.searchParams.set('_v',String(Date.now()));
+    location.replace(u.toString());
+  } catch(e){ location.reload(); }
+};
+function checkAppUpdate(){
+  var meta=document.querySelector('meta[name="app-version"]');
+  var cur=meta?String(meta.getAttribute('content')||''):'';
+  if(!cur) return;
+  fetch('./version.txt?t='+Date.now(),{cache:'no-store'}).then(function(r){
+    if(!r.ok) throw new Error('no version');
+    return r.text();
+  }).then(function(v){
+    v=String(v||'').trim();
+    if(v && v!==cur) showAppUpdatePopup();
+  }).catch(function(){});
+}
+window.checkAppUpdate=checkAppUpdate;
+function initAppUpdateWatch(){
+  if(APP_UPDATE_TIMER) return;
+  APP_UPDATE_TIMER=setInterval(checkAppUpdate,15000);
+  document.addEventListener('visibilitychange',function(){
+    if(document.visibilityState==='visible') checkAppUpdate();
+  });
+}
 /* ----------------------------- 启动 ----------------------------- */
 function boot(){
   $view=$('view'); $headerTitle=$('headerTitle'); $btnBack=$('btnHeaderBack'); $btnHome=$('btnHeaderHome');
@@ -2643,6 +2686,7 @@ function boot(){
   $btnHome.addEventListener('click', function(){ nav('/home'); });
   window.addEventListener('hashchange', renderRoute);
   renderRoute();
+  initAppUpdateWatch();
   api.preload().then(function(){
     gateReady=true;
     var r=parseHash();
