@@ -1218,10 +1218,26 @@ window.openCategoryList=function(order){
 };
 
 /* ----------------------------- 热门标签 ----------------------------- */
-var hotTagForce=false;
+var hotTagForce=false, hotTagRefreshing=false;
+var hotTagSeen=Object.create(null);
 var TAG_CLOUD_KEY='jm_tag_cloud_v1';
 var TAG_CLOUD_TTL=12*60*60*1000;
 var TAG_SCAN_COUNT=72;
+function tagKey(t){
+  var s=String(t===null||t===undefined?'':t);
+  try { if(s.normalize) s=s.normalize('NFKC'); } catch(e){}
+  return s.trim().replace(/\s+/g,' ').toLowerCase();
+}
+function uniqueTags(tags){
+  var out=[], used=Object.create(null);
+  (tags||[]).forEach(function(t){
+    var s=String(t===null||t===undefined?'':t).trim().replace(/\s+/g,' ');
+    var k=tagKey(s);
+    if(!s||used[k]) return;
+    used[k]=1; out.push(s);
+  });
+  return out;
+}
 function readTagCloudCache(){
   try {
     var c=JSON.parse(store.get(TAG_CLOUD_KEY,'')||'null');
@@ -1246,29 +1262,33 @@ async function fetchTagCloud(force){
       if(it && it.id && !seen[it.id]){ seen[it.id]=1; ids.push(it.id); if(ids.length>=TAG_SCAN_COUNT) break; }
     }
   }
-  var freq={}, queue=ids.slice();
+  var freq=Object.create(null), tagNames=Object.create(null), queue=ids.slice();
   async function worker(){
     while(queue.length){
       var id=queue.shift();
       try {
         var d=await api.album(id), arr=(d && Array.isArray(d.tags))?d.tags:[];
         for(var j=0;j<arr.length;j++){
-          var s=String(arr[j]===null||arr[j]===undefined?'':arr[j]).trim();
-          if(s) freq[s]=(freq[s]||0)+1;
+          var s=String(arr[j]===null||arr[j]===undefined?'':arr[j]).trim().replace(/\s+/g,' ');
+          var k=tagKey(s);
+          if(!k) continue;
+          if(!tagNames[k]) tagNames[k]=s;
+          freq[k]=(freq[k]||0)+1;
         }
       } catch(e){}
     }
   }
   var workers=[]; for(var w=0;w<8;w++) workers.push(worker());
   await Promise.all(workers);
-  var out=[], used={};
+  var out=[], used=Object.create(null);
   function addTag(t){
-    var s=String(t===null||t===undefined?'':t).trim();
-    if(!s || used[s]) return;
-    used[s]=1; out.push(s);
+    var s=String(t===null||t===undefined?'':t).trim().replace(/\s+/g,' ');
+    var k=tagKey(s);
+    if(!s || used[k]) return;
+    used[k]=1; out.push(s);
   }
   hot.forEach(addTag);
-  Object.keys(freq).sort(function(a,b){ return freq[b]-freq[a] || (a<b?-1:(a>b?1:0)); }).forEach(addTag);
+  Object.keys(freq).sort(function(a,b){ return freq[b]-freq[a] || (a<b?-1:(a>b?1:0)); }).forEach(function(k){ addTag(tagNames[k]||k); });
   if(!out.length){
     if(cached) return cached;
     throw new Error('获取标签失败');
@@ -1276,24 +1296,42 @@ async function fetchTagCloud(force){
   store.set(TAG_CLOUD_KEY,JSON.stringify({ts:Date.now(),tags:out}));
   return out;
 }
-window.refreshHotTags=function(){ hotTagForce=true; renderRoute(); };
+window.refreshHotTags=function(){ hotTagForce=true; hotTagRefreshing=true; renderRoute(); };
 async function renderHotTags(seq){
   setShell('热门标签');
   $view.innerHTML=loadingHTML('正在加载热门标签');
   var force=hotTagForce; hotTagForce=false;
+  var isRefresh=hotTagRefreshing; hotTagRefreshing=false;
   try {
-    var tags=await fetchTagCloud(force);
+    var tags=uniqueTags(await fetchTagCloud(force));
     if(isStale(seq)) return;
+    if(!isRefresh) hotTagSeen=Object.create(null);
+    var unseen=[], seenTags=[];
+    tags.forEach(function(t){ if(hotTagSeen[tagKey(t)]) seenTags.push(t); else unseen.push(t); });
+    var picked=unseen.slice(0,20);
+    if(picked.length<20 && tags.length){
+      if(!picked.length){
+        hotTagSeen=Object.create(null);
+        picked=tags.slice(0,20);
+      } else {
+        var inPick=Object.create(null);
+        picked.forEach(function(t){ inPick[tagKey(t)]=1; });
+        for(var i=0;i<seenTags.length && picked.length<20;i++){
+          var k=tagKey(seenTags[i]);
+          if(inPick[k]) continue;
+          inPick[k]=1; picked.push(seenTags[i]);
+        }
+        hotTagSeen=Object.create(null);
+      }
+    }
+    picked.forEach(function(t){ hotTagSeen[tagKey(t)]=1; });
     var html='<div class="section-title">热门标签</div>';
-    var shown=0;
-    tags.forEach(function(t){
-      if(shown>=20 || t===null || t===undefined || String(t)==='') return;
-      shown++;
+    if(!picked.length) html+='<div class="empty-box">暂无热门标签</div>';
+    picked.forEach(function(t){
       var title='标签搜索 · '+t;
       var href=hrefFor('/list',{type:'search',tag:'3',q:String(t),title:title,page:'1'});
       html+='<button class="tool-btn" data-href="'+esc(href)+'"># '+esc(t)+'</button>';
     });
-    if(!shown) html+='<div class="empty-box">暂无热门标签</div>';
     html+='<button class="tool-btn refresh-btn" onclick="refreshHotTags()">↻ 刷新</button>';
     $view.innerHTML=html;
   } catch(e){
@@ -1393,8 +1431,8 @@ function renderDetailHTML(album,aid){
   html+='</div>'
     +'<button class="tool-btn pink" onclick="openReaderFor(\''+esc(aid)+'\')">'+(cont?'继续阅读':'阅读本子')+'</button>'
     +'<button class="tool-btn pink" id="favBtn">'+(fav?'取消收藏':'收藏作品')+'</button>'
-    +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '')
-    +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>';
+    +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>'
+    +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '');
   $view.innerHTML=html;
   hydrateCovers($view);
   var ab=$('authorBtn'); if(ab) ab.onclick=function(){ openAuthorWorks(author.split(',')[0].trim()); };
