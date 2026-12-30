@@ -1076,7 +1076,6 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="doDailyCheck()">每日签到</button>'
     +'<div class="section-title">💬 评论与设置</div>'
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
-    +'<button class="tool-btn" onclick="openHelp()">下载目录与说明</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
     +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','dark')))+'）</button>'
     +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+' · 纯网页版</div>';
