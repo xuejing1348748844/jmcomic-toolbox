@@ -1532,28 +1532,12 @@ function onReaderIdle(r){
   if(reader!==r || r.loadingChapter || r.scrolling) return;
   if(!r.images.length) return;
   updateVisiblePage(r);
-  unloadFarPages(r, r.pageIdx);
   requestPage(r, r.pageIdx);
   clearTimeout(r.prefetchTimer);
   r.prefetchTimer=setTimeout(function(){
     if(reader!==r || r.loadingChapter || r.scrolling) return;
     if(r.pageIdx+1<r.images.length) requestPage(r, r.pageIdx+1);
   }, 320);
-}
-function unloadFarPages(r, center){
-  if(!r || !r.loaded || !r.slots) return;
-  var keys=Array.from(r.loaded.keys());
-  for(var k=0;k<keys.length;k++){
-    var idx=keys[k];
-    if(Math.abs(idx-center)<=2) continue;
-    var info=r.loaded.get(idx); var slot=r.slots[idx];
-    if(!slot) { r.loaded.delete(idx); continue; }
-    info.urls.forEach(function(u){ try{URL.revokeObjectURL(u);}catch(e){} });
-    r.loaded.delete(idx);
-    slot.className='page-slot';
-    // 保留真实宽高比，不改变页面高度，避免滚动时位置跳动导致已看图片“消失”
-    slot.innerHTML='<div class="page-placeholder"><span>第 '+(idx+1)+' 页</span></div>';
-  }
 }
 function requestPage(r, index){
   if(!r || reader!==r) return;
