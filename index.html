@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230225159">
+<meta name="app-version" content="20261230225707">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -635,15 +635,17 @@ async function getCachedCoverUrl(id){
   } catch(e){}
   return null;
 }
-var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800;
-/* 封面与漫画图片共用：先用当前最优线路，失败或超过备用等待时间后并行启用备用线路 */
+var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800, HOST_BACKUP_STAGGER=550;
+/* 封面与漫画图片共用：先用当前最优线路，失败或超时后按间隔逐条启用备用线路，避免瞬间大量并发请求 */
 function raceHosts(hosts, startHost){
   return new Promise(function(resolve){
     if(!hosts || !hosts.length){ resolve({error:new Error('无可用线路')}); return; }
-    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null;
+    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null, backupTimer=null, nextBackup=1;
+    function clearBackupTimer(){ if(backupTimer){ clearTimeout(backupTimer); backupTimer=null; } }
     function finish(res){
       if(done) return; done=true;
       if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
+      clearBackupTimer();
       entries.forEach(function(en){
         if(en && en.abort){ try{ en.abort(); }catch(e){} }
       });
@@ -656,7 +658,11 @@ function raceHosts(hosts, startHost){
       if(en.abort){ try{ en.abort(); }catch(e){} }
       lastErr=err||new Error('网络异常');
       pending--;
-      if(hi===0){ if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; } startFallbacks(); }
+      if(hi===0){ startFallbacks(); }
+      else if(hi===nextBackup-1 && nextBackup<hosts.length){
+        clearBackupTimer();
+        startNextBackup(0);
+      }
       if(pending<=0) finish({error:lastErr});
     }
     function succeed(hi,value){
@@ -669,9 +675,19 @@ function raceHosts(hosts, startHost){
       var en={settled:false, abort:null}; entries[hi]=en;
       en.abort=startHost(hosts[hi], hi, function(value){ succeed(hi,value); }, function(err){ fail(hi,err); });
     }
+    function startNextBackup(delay){
+      if(done || backupTimer || nextBackup>=hosts.length) return;
+      backupTimer=setTimeout(function(){
+        backupTimer=null;
+        if(done || nextBackup>=hosts.length) return;
+        start(nextBackup++);
+        if(nextBackup<hosts.length) startNextBackup(HOST_BACKUP_STAGGER);
+      }, delay);
+    }
     function startFallbacks(){
       if(done) return;
-      for(var hi=1; hi<hosts.length; hi++) start(hi);
+      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
+      startNextBackup(0);
     }
     start(0);
     fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, HOST_FALLBACK_DELAY);
@@ -2249,6 +2265,7 @@ async function renderReader(seq, p){
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), scrolling:false,
       slots:[], scrollTimer:null, prefetchTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null,
+      slotTops:null, slotBottoms:null, slotGeomDirty:true,
       backHash:(lastPrevRoutePath==='/detail' && lastPrevRouteHash)?lastPrevRouteHash:''
     };
     reader=r;
@@ -2436,6 +2453,7 @@ window.readerSetFit=function(f){
 };
 window.readerSetWidth=function(w){
   if(!reader) return; w=clampReaderWidth(w); reader.webtoonWidth=w; store.set('jm_reader_width',w);
+  reader.slotGeomDirty=true;
   if(reader.root) reader.root.style.setProperty('--reader-width', w+'%');
   var v=$('nyWidthVal'); if(v) v.textContent=w+'%';
 };
@@ -2481,6 +2499,7 @@ function updateReaderProgress(r){
 function renderReaderSlots(r){
   r.slots=[]; r.pagesEl.innerHTML=''; r.loaded=new Map(); r.pending=new Set();
   r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0;
+  r.slotTops=null; r.slotBottoms=null; r.slotGeomDirty=true;
   applyReaderRootClasses(r);
   var paged=r.mode!=='WEBTOON';
   var w=r.pagesEl.clientWidth||window.innerWidth||360;
@@ -2615,6 +2634,35 @@ function stepReaderPage(delta){
   if(next>=reader.images.length){ toast('已经是最后一页'); return; }
   setReaderPage(reader, next, true);
 }
+function rebuildReaderSlotMetrics(r){
+  var n=r.slots.length;
+  var tops=new Float64Array(n), bottoms=new Float64Array(n);
+  for(var i=0;i<n;i++){
+    var top=r.slots[i].offsetTop;
+    tops[i]=top; bottoms[i]=top+r.slots[i].offsetHeight;
+  }
+  r.slotTops=tops; r.slotBottoms=bottoms; r.slotGeomDirty=false;
+}
+function findWebtoonPage(r, probe){
+  var n=r.slots.length, tops=r.slotTops, bottoms=r.slotBottoms;
+  var lo=0, hi=n-1, hit=-1;
+  while(lo<=hi){
+    var mid=(lo+hi)>>1;
+    if(probe<tops[mid]) hi=mid-1;
+    else if(probe>=bottoms[mid]) lo=mid+1;
+    else { hit=mid; break; }
+  }
+  if(hit>=0) return hit;
+  var idx=Math.max(0, Math.min(n-1, lo));
+  var best=idx;
+  var bestDist=Math.min(Math.abs(probe-tops[idx]), Math.abs(probe-bottoms[idx]));
+  if(idx>0){
+    var pi=idx-1;
+    var pd=Math.min(Math.abs(probe-tops[pi]), Math.abs(probe-bottoms[pi]));
+    if(pd<bestDist) best=pi;
+  }
+  return best;
+}
 function updateVisiblePage(r){
   if(!r || !r.scrollEl || !r.slots || !r.slots.length) return;
   var best=0;
@@ -2633,15 +2681,10 @@ function updateVisiblePage(r){
       }
     }
   } else {
-    // 条漫使用 offsetTop/offsetHeight（相对 reader-scroll 定位祖先），避免每帧对几十页逐一 getBoundingClientRect
+    // 条漫的页面位置缓存到 slotTops/slotBottoms，仅页面加载或布局变化时重建；滚动时二分查找当前页
+    if(r.slotGeomDirty || !r.slotTops || r.slotTops.length!==r.slots.length) rebuildReaderSlotMetrics(r);
     var probe=r.scrollEl.scrollTop + (r.scrollEl.clientHeight||window.innerHeight||600)*0.45;
-    var bestDist2=1e20;
-    for(var j=0;j<r.slots.length;j++){
-      var top=r.slots[j].offsetTop, bottom=top+r.slots[j].offsetHeight;
-      if(probe>=top && probe<bottom){ best=j; break; }
-      var d2=Math.min(Math.abs(probe-top),Math.abs(probe-bottom));
-      if(d2<bestDist2){ bestDist2=d2; best=j; }
-    }
+    best=findWebtoonPage(r, probe);
   }
   if(best!==r.pageIdx && best>=0 && best<r.images.length){
     r.pageIdx=best;
@@ -2868,6 +2911,7 @@ async function renderPageTiles(r,index,decoded,gen){
   }
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height});
   if(!paged){
+    r.slotGeomDirty=true;
     requestAnimationFrame(function(){
       if(reader!==r || !slot.isConnected) return;
       var newH=slot.offsetHeight;
@@ -2899,6 +2943,7 @@ function showPageError(r,index,e){
   slot.className='page-slot';
   slot.style.aspectRatio='';
   slot.style.height=r.mode==='WEBTOON'?(Math.max(300,Math.round(w*0.7))+'px'):'';
+  r.slotGeomDirty=true;
   slot.innerHTML='<div class="page-placeholder page-error"><span>第 '+(index+1)+' 页加载失败</span><span class="page-error-sub">'+esc(friendlyPageError(e))+'</span><button class="mini-btn page-error-btn" data-error-index="'+index+'">重试</button></div>';
 }
 window.readerBack=function(){
@@ -2942,6 +2987,7 @@ function onWindowResize(){
     }
     var newSlot=r.slots[r.pageIdx];
     if(newSlot){ r.scrollEl.scrollTop=Math.max(0,newSlot.offsetTop+ratio*newSlot.offsetHeight); }
+    r.slotGeomDirty=true;
   },160);
 }
 window.addEventListener('resize', onWindowResize);
