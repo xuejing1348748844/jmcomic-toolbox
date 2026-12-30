@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230173451">
+<meta name="app-version" content="20261230174413">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -962,6 +962,8 @@ async function getAlbumCached(id){
 /* ----------------------------- 路由与页面壳 ----------------------------- */
 var viewSeq=0;
 var albumCache=new Map();
+var dirScrollMem=Object.create(null);
+var lastRouteHash=null, lastRoutePath=null, dirScrollTimer=null;
 var gateReady=false, gateShowForm=false, loginShowForm=false, pendingAction=null;
 var catState={cid:'0', name:'', time:'all'};
 var CAT_TIME_RANGES=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
@@ -1093,11 +1095,43 @@ function cleanupReader(){
   reader=null;
   clearTimeout(readerResizeTimer); readerResizeTimer=null;
 }
+function cancelDirScrollRestore(){
+  if(dirScrollTimer){ clearInterval(dirScrollTimer); dirScrollTimer=null; }
+}
+function restoreDirScroll(hash, y, seq){
+  cancelDirScrollRestore();
+  if(!(y>0)) return;
+  var tries=0;
+  function attempt(){
+    if(seq!==viewSeq || lastRouteHash!==hash){ cancelDirScrollRestore(); return; }
+    var loading=$view && $view.querySelector('.loading-box');
+    if(!loading){
+      var max=Math.max(0, document.documentElement.scrollHeight-window.innerHeight);
+      window.scrollTo(0, Math.min(y, max));
+      cancelDirScrollRestore();
+      return;
+    }
+    if(++tries>200) cancelDirScrollRestore();
+  }
+  dirScrollTimer=setInterval(attempt, 100);
+  attempt();
+}
 async function renderRoute(){
   var seq=++viewSeq;
   cleanupReader();
   document.body.classList.remove('reader-mode');
   var r=parseHash();
+  var curHash=location.hash||hrefFor(r.path,r.params);
+  var prevHash=lastRouteHash, prevPath=lastRoutePath;
+  if(prevHash && prevHash!==curHash && prevPath && directoryPaths[prevPath]){
+    dirScrollMem[prevHash]=window.scrollY||window.pageYOffset||0;
+  }
+  var restoreY=0;
+  if(directoryPaths[r.path] && prevHash && prevHash!==curHash && prevPath && !directoryPaths[prevPath]){
+    restoreY=dirScrollMem[curHash]||0;
+  }
+  lastRouteHash=curHash; lastRoutePath=r.path;
+  cancelDirScrollRestore();
   rememberDirectoryRoute(r);
   window.scrollTo(0,0);
   try {
@@ -1118,6 +1152,7 @@ async function renderRoute(){
       case '/theme': renderTheme(seq); break;
       default: nav('/home'); break;
     }
+    if(restoreY>0) restoreDirScroll(curHash, restoreY, seq);
   } catch(e){ setShell('JMComic 工具箱'); $view.innerHTML='<div class="error-box"><div class="title">页面出错</div>'+esc(e.message||e)+'</div>'; }
 }
 function isStale(seq){ return seq!==viewSeq; }
@@ -2703,6 +2738,7 @@ function initAppUpdateWatch(){
 }
 /* ----------------------------- 启动 ----------------------------- */
 function boot(){
+  try { if('scrollRestoration' in history) history.scrollRestoration='manual'; } catch(e){}
   $view=$('view'); $headerTitle=$('headerTitle'); $btnBack=$('btnHeaderBack'); $btnHome=$('btnHeaderHome');
   $btnBack.addEventListener('click', function(){
     var cur=parseHash();
