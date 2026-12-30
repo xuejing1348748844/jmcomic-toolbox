@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230174413">
+<meta name="app-version" content="20261230175130">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -959,6 +959,89 @@ async function getAlbumCached(id){
   return album;
 }
 
+/* 观看历史按作品合并：同一系列的多个章节只保留最近一条，解析后按本子 ID 去重 */
+var historyUniqueCache={ts:0,items:null};
+var HISTORY_CACHE_TTL=60*1000;
+function historyResetCache(){ historyUniqueCache={ts:0,items:null}; }
+async function resolveHistoryAlbum(id){
+  id=String(id);
+  var cached=albumCache.get(id) || (cacheRead('jm_c_album_'+id,30*60*1000)||{}).value;
+  if(cached && cached.id!==undefined && cached.id!==null) return cached;
+  var first=await apiGetObj('/album',{id:id});
+  if(!first || first.name===null || first.name===undefined) throw new Error('获取本子详情失败');
+  var sid=String(first.series_id===undefined||first.series_id===null?'0':first.series_id);
+  var album=first;
+  if(sid && sid!=='0' && sid!==id){
+    var parent=albumCache.get(sid) || (cacheRead('jm_c_album_'+sid,30*60*1000)||{}).value;
+    if(!parent || parent.id===undefined || parent.id===null || String(parent.id)!==sid){
+      try { parent=await apiGetObj('/album',{id:sid}); } catch(e){ parent=null; }
+      if(!parent || parent.name===null || parent.name===undefined) parent=first;
+    }
+    album=parent;
+  }
+  var cid=String(album.id!==undefined&&album.id!==null?album.id:id);
+  albumCache.set(cid,album); cacheWrite('jm_c_album_'+cid,album);
+  if(id!==cid) albumCache.set(id,album);
+  return album;
+}
+async function mapLimit(list, limit, fn){
+  var out=new Array(list.length), next=0;
+  async function worker(){
+    while(next<list.length){
+      var i=next++;
+      try { out[i]=await fn(list[i],i); } catch(e){ out[i]=null; }
+    }
+  }
+  var workers=[]; for(var w=0;w<Math.min(limit,list.length);w++) workers.push(worker());
+  await Promise.all(workers);
+  return out;
+}
+async function loadHistoryUnique(force){
+  if(!force && historyUniqueCache.items && Date.now()-historyUniqueCache.ts<HISTORY_CACHE_TTL) return historyUniqueCache.items;
+  var rawItems=[], rawSeen=Object.create(null), prevSig='', fetched=0, total=0;
+  for(var page=1; page<=50; page++){
+    var d;
+    try { d=await api.watchList(page); } catch(e){ if(page===1) throw e; break; }
+    var pageItems=parseAlbums(d);
+    if(!pageItems.length) break;
+    var sig=pageItems[0].id+'|'+pageItems.length;
+    if(sig===prevSig) break;
+    prevSig=sig;
+    var t=parseInt(d&&d.total!==undefined?d.total:'',10); if(isFinite(t)&&t>0) total=t;
+    var newRaw=0;
+    pageItems.forEach(function(it){
+      if(!rawSeen[it.id]){ rawSeen[it.id]=1; rawItems.push(it); newRaw++; }
+    });
+    fetched+=pageItems.length;
+    if(pageItems.length<20) break;
+    if(total>0 && fetched>=total) break;
+    if(!newRaw) break;
+  }
+  var resolved=await mapLimit(rawItems, 6, async function(it){
+    try {
+      var album=await resolveHistoryAlbum(it.id);
+      var cid=String(album.id!==undefined&&album.id!==null?album.id:it.id);
+      var author=joinAuthors(album.author);
+      return { id:cid, name:String(album.name||it.name||''), author:author||it.author||'', extra:it.extra||'' };
+    } catch(e){
+      return { id:it.id, name:it.name, author:it.author, extra:it.extra };
+    }
+  });
+  var items=[], seen=Object.create(null);
+  resolved.forEach(function(it){
+    if(!it || !it.id || seen[it.id]) return;
+    seen[it.id]=1; items.push(it);
+  });
+  historyUniqueCache={ts:Date.now(),items:items};
+  return items;
+}
+async function fetchHistoryPage(page, force){
+  var all=await loadHistoryUnique(force);
+  var size=20, start=(page-1)*size;
+  var items=all.slice(start,start+size);
+  return { items:items, total:all.length, hasMore:start+items.length<all.length };
+}
+
 /* ----------------------------- 路由与页面壳 ----------------------------- */
 var viewSeq=0;
 var albumCache=new Map();
@@ -1246,7 +1329,7 @@ window.openWeekChoose=function(){ nav('/week'); };
 window.openCategories=function(){ nav('/categories'); };
 window.openHotTags=function(){ nav('/hotTags'); };
 window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favorites',folder:'0',fname:'全部收藏',title:'我的收藏 · 全部收藏',page:'1'}); }); };
-window.doHistory=function(){ requireLogin(function(){ nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
+window.doHistory=function(){ requireLogin(function(){ historyResetCache(); nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
 window.doDailyCheck=function(){
   requireLogin(async function(){
     try {
@@ -1481,7 +1564,7 @@ async function fetchListPage(p, page){
   if(type==='week'){ d=await api.weekFilter('', p.wtype||'manga', page); return pageFromObj(d,page); }
   if(type==='favorites'){ d=await api.favoriteFolder(page, p.folder||'0', 'mr'); return pageFromObj(d,page); }
   if(type==='tracking'){ d=await api.trackingList(page); return pageFromObj(d,page); }
-  if(type==='history'){ d=await api.watchList(page); return pageFromObj(d,page); }
+  if(type==='history'){ return await fetchHistoryPage(page, false); }
   if(type==='author'){ d=await api.search(p.author||'', 2, page, 'mr','all'); return pageFromObj(d,page); }
   throw new Error('未知列表类型');
 }
@@ -1508,7 +1591,7 @@ async function renderList(seq,p){
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
       html+='</div>'+pagerJumpHTML('/list', p);
     }
-    html+='<button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
+    html+='<button class="tool-btn refresh-btn" onclick="refreshListPage()">↻ 刷新</button>';
     $view.innerHTML=html;
     hydrateCovers($view);
   } catch(e){
@@ -1516,6 +1599,11 @@ async function renderList(seq,p){
     $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
+window.refreshListPage=function(){
+  var r=parseHash();
+  if(r.path==='/list' && r.params && r.params.type==='history') historyResetCache();
+  renderRoute();
+};
 
 /* ----------------------------- 详情页 ----------------------------- */
 async function renderDetail(seq,p){
