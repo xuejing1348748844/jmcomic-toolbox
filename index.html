@@ -2340,7 +2340,7 @@ function openReaderNextPrompt(r){
   if(!mask || !sheet || mask.classList.contains('open')) return;
   sheet.innerHTML='<div class="ny-sheet-head"><span>下一话</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>'
     +'<div class="info-card" style="text-align:center;margin-bottom:14px;">是否跳转下一话？</div>'
-    +'<div class="two-col"><button class="tool-btn" style="margin:0;" onclick="closeReaderSheet()">取消</button><button class="tool-btn pink" style="margin:0;" onclick="readerGoNextChapter()">下一话</button></div>';
+    +'<button class="tool-btn pink" style="margin:0;min-height:58px;font-size:18px;font-weight:700;" onclick="readerGoNextChapter()">下一话</button>';
   mask.classList.add('open');
 }
 function checkReaderEndPrompt(r, target){
