@@ -99,8 +99,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .input{width:100%;font-size:16px;color:var(--white);background:var(--card2);border:1px solid transparent;border-radius:9px;padding:12px;outline:none;}
 .input:focus{border-color:var(--input-focus);}
 .input::placeholder{color:var(--gray);}
-.row{display:flex;gap:8px;align-items:center;}
-.row>*{min-width:0;}
 .two-col{display:flex;gap:8px;}
 .two-col>*{flex:1;}
 .pager-jump{display:flex;gap:8px;align-items:center;margin:6px 0;}
@@ -149,7 +147,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 
 /* Reader — Nyora Web style */
 .reader-root{position:fixed;inset:0;height:var(--app-height,100%);z-index:100;overflow:hidden;background:var(--bg);color:var(--white);touch-action:pan-x pan-y;
-  --ny-paper:var(--card);--ny-canvas:var(--card2);--ny-ink:var(--white);--ny-muted:var(--gray);--ny-faint:var(--faint);--ny-line:var(--line);--ny-line2:var(--line2);--ny-accent:var(--cyan);--ny-on-accent:var(--bg);--reader-width:100%;}
+  --ny-canvas:var(--card2);--ny-ink:var(--white);--ny-muted:var(--gray);--ny-faint:var(--faint);--ny-line:var(--line);--ny-line2:var(--line2);--ny-accent:var(--cyan);--ny-on-accent:var(--bg);--reader-width:100%;}
 .reader-scroll{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:var(--bg);z-index:1;touch-action:pan-x pan-y;}
 .reader-pages{width:var(--reader-width,100%);max-width:100%;margin:0 auto;padding-bottom:calc(98px + env(safe-area-inset-bottom));}
 .page-slot{position:relative;width:100%;margin:0;background:var(--bg);overflow:hidden;}
@@ -253,7 +251,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 <div id="modalLayer"><div class="modal" id="modalBox"></div></div>
 
 <script id="jmDecodeWorker" type="text/plain">
-/* JM 图片解码 Worker：使用 OffscreenCanvas 完成解密拼条、缩放与 JPEG 编码，主线程只接收结果 */
+/* JM 图片解码 Worker：复用主线程同一分片算法，使用 OffscreenCanvas 编码 JPEG */
 var tileCanvasPool=[];
 self.onmessage = async function(ev){
   var d=ev.data||{};
@@ -270,30 +268,6 @@ self.onmessage = async function(ev){
     }
     var src=await createImageBitmap(d.blob);
     var sw=src.width, sh=src.height;
-    if(!sw||!sh) throw new Error('图片尺寸异常');
-    var num=d.num||0, targetWidth=d.targetWidth||0;
-    var mime=String(d.mime||'').toLowerCase();
-    // 无需解密、无需缩放且不超限的图片直接复用原始 Blob，避免画布重绘与重新编码
-    if(num<=0 && !(targetWidth>0 && targetWidth<sw) && sh<=12000 && sw*sh<=8000000 && mime.indexOf('image/gif')!==0){
-      try{ src.close(); }catch(e){}
-      self.postMessage({id:id, ok:true, width:sw, height:sh, raw:true, tiles:[{blob:d.blob,width:sw,height:sh}]});
-      return;
-    }
-    var outW=sw, outH=sh;
-    if(targetWidth>0 && targetWidth<outW){
-      outH=Math.max(1,Math.round(outH*targetWidth/outW));
-      outW=targetWidth;
-    }
-    if(outH>12000){ outW=Math.max(1,Math.round(outW*12000/outH)); outH=12000; }
-    if(outW*outH>8000000){
-      var s=Math.sqrt(8000000/(outW*outH));
-      outW=Math.max(1,Math.floor(outW*s)); outH=Math.max(1,Math.floor(outH*s));
-    }
-    var tileH=1400;
-    var total=Math.max(1,Math.ceil(outH/tileH));
-    var parts=Math.max(1,num||1);
-    var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
-    var scaleOut=outH/sh;
     function acquire(w,h){
       var c=tileCanvasPool.pop();
       if(!c){ c=new OffscreenCanvas(w,h); }
@@ -304,54 +278,12 @@ self.onmessage = async function(ev){
       try{ c.width=1; c.height=1; }catch(e){}
       if(tileCanvasPool.length<4) tileCanvasPool.push(c);
     }
-    async function encodeTile(t){
-      var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
-      var canvas=acquire(outW,th);
-      var ctx=canvas.getContext('2d',{alpha:false});
-      if(!ctx) throw new Error('画布不可用');
-      ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
-      ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
-      var drawSlice=function(ys,ye,d0,d1){
-        var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
-        if(c1<=c0) return;
-        var p0=(c0-d0)/(d1-d0), p1=(c1-d0)/(d1-d0);
-        var sy0=ys+p0*(ye-ys), sy1=ys+p1*(ye-ys);
-        if(sy1<=sy0) return;
-        ctx.drawImage(src,0,sy0,sw,sy1-sy0,0,c0-tileTop,outW,c1-c0);
-      };
-      if(num<=0){
-        drawSlice(0,sh,0,outH);
-      } else {
-        for(var i=0;i<num;i++){
-          var move=sliceBase;
-          var ySrc=sh-(sliceBase*(i+1))-sliceOver;
-          var yDst=sliceBase*i;
-          if(i===0){ move+=sliceOver; } else { yDst+=sliceOver; }
-          if(move<=0) continue;
-          var ys=Math.max(0,Math.min(sh,ySrc));
-          var yd=Math.max(0,Math.min(sh,yDst));
-          var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
-          var yeDst=Math.max(0,Math.min(sh,yDst+move));
-          if(yeSrc<=ys||yeDst<=yd) continue;
-          var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
-          drawSlice(ys,yeSrc,d0,d1);
-        }
-      }
-      var outBlob=await canvas.convertToBlob({type:'image/jpeg',quality:0.82});
-      if(!outBlob) throw new Error('图片编码失败');
-      release(canvas);
-      return {blob:outBlob,width:outW,height:th};
-    }
-    var results=new Array(total), next=0;
-    async function runner(){
-      while(next<total){ var idx=next++; results[idx]=await encodeTile(idx); }
-    }
-    var runners=[];
-    var concurrency=Math.min(2,total);
-    for(var r=0;r<concurrency;r++) runners.push(runner());
-    await Promise.all(runners);
+    var out=await jmDecodePixels(src, sw, sh, d.num||0, d.targetWidth||0, String(d.mime||'').toLowerCase(), acquire, release, function(canvas){
+      return canvas.convertToBlob({type:'image/jpeg',quality:0.82});
+    });
     try{ src.close(); }catch(e){}
-    self.postMessage({id:id, ok:true, width:outW, height:outH, tiles:results});
+    if(out.raw) self.postMessage({id:id, ok:true, width:sw, height:sh, raw:true, tiles:[{blob:d.blob,width:sw,height:sh}]});
+    else self.postMessage({id:id, ok:true, width:out.width, height:out.height, tiles:out.tiles});
   } catch(e){
     self.postMessage({id:id, ok:false, error:String((e&&e.message)||e)});
   }
@@ -870,7 +802,6 @@ var api = {
   },
   categories: async function(){ return await apiGetData('/categories',null); },
   hotTags: async function(){ var d=await apiGetData('/hot_tags',null); if(Array.isArray(d)) return d; if(d&&Array.isArray(d.list)) return d.list; return []; },
-  week: async function(){ return await apiGetObj('/week',null); },
   weekFilter: async function(id,type,page){ var d=await apiGetObj('/week/filter',{id:id||'',type:type,page:String(page)}); if(d.list!==undefined||d.total!==undefined||d.content!==undefined) return d; return {list:[d]}; },
   album: async function(id){
     var d=await apiGetObj('/album',{id:String(id)});
@@ -1017,7 +948,6 @@ document.addEventListener('click', function(e){
 });
 
 /* ----------------------------- 全局弹窗动作 ----------------------------- */
-window.showToast=toast;
 window.closeModal=closeModal;
 
 /* ----------------------------- 登录流程 ----------------------------- */
@@ -1075,7 +1005,6 @@ async function renderRoute(){
   var r=parseHash();
   rememberDirectoryRoute(r);
   window.scrollTo(0,0);
-  window.currentRoute=r;
   try {
     switch(r.path){
       case '/': case '/gate': renderGate(seq); break;
@@ -1085,7 +1014,7 @@ async function renderRoute(){
       case '/week': renderWeek(seq); break;
       case '/categories': renderCategories(seq); break;
       case '/category': renderCategory(seq, r.params); break;
-      case '/hotTags': renderHotTags(seq, r.params); break;
+      case '/hotTags': renderHotTags(seq); break;
       case '/list': renderList(seq, r.params); break;
       case '/detail': renderDetail(seq, r.params); break;
       case '/reader': renderReader(seq, r.params); break;
@@ -1187,8 +1116,6 @@ window.openWeekChoose=function(){ nav('/week'); };
 window.openCategories=function(){ nav('/categories'); };
 window.openHotTags=function(){ nav('/hotTags'); };
 window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favorites',folder:'0',fname:'全部收藏',title:'我的收藏 · 全部收藏',page:'1'}); }); };
-window.doFavTags=function(){ requireLogin(function(){ nav('/favTags'); }); };
-window.doTracking=function(){ requireLogin(function(){ nav('/list',{type:'tracking',title:'追更列表',page:'1'}); }); };
 window.doHistory=function(){ requireLogin(function(){ nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
 window.doDailyCheck=function(){
   requireLogin(async function(){
@@ -1350,32 +1277,23 @@ async function fetchTagCloud(force){
   return out;
 }
 window.refreshHotTags=function(){ hotTagForce=true; renderRoute(); };
-async function renderHotTags(seq,p){
+async function renderHotTags(seq){
   setShell('热门标签');
   $view.innerHTML=loadingHTML('正在加载热门标签');
   var force=hotTagForce; hotTagForce=false;
   try {
     var tags=await fetchTagCloud(force);
     if(isStale(seq)) return;
-    var valid=[];
-    tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') valid.push(t); });
-    var pageSize=20;
-    var totalPages=Math.max(1,Math.ceil(valid.length/pageSize));
-    var page=Math.min(totalPages,Math.max(1,parseInt((p&&p.page)||'1',10)||1));
-    var start=(page-1)*pageSize;
     var html='<div class="section-title">热门标签</div>';
-    if(!valid.length) html+='<div class="empty-box">暂无热门标签</div>';
-    valid.slice(start,start+pageSize).forEach(function(t){
+    var shown=0;
+    tags.forEach(function(t){
+      if(shown>=20 || t===null || t===undefined || String(t)==='') return;
+      shown++;
       var title='标签搜索 · '+t;
       var href=hrefFor('/list',{type:'search',tag:'3',q:String(t),title:title,page:'1'});
       html+='<button class="tool-btn" data-href="'+esc(href)+'"># '+esc(t)+'</button>';
     });
-    if(totalPages>1){
-      html+='<div class="two-col">';
-      if(page>1) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/hotTags',{page:String(page-1)}))+'">上一页</button>';
-      if(page<totalPages) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/hotTags',{page:String(page+1)}))+'">下一页</button>';
-      html+='</div>'+pagerJumpHTML('/hotTags',{page:String(page)},totalPages);
-    }
+    if(!shown) html+='<div class="empty-box">暂无热门标签</div>';
     html+='<button class="tool-btn refresh-btn" onclick="refreshHotTags()">↻ 刷新</button>';
     $view.innerHTML=html;
   } catch(e){
@@ -1483,7 +1401,6 @@ function renderDetailHTML(album,aid){
   var fb=$('favBtn'); if(fb) fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
 }
 window.openReaderFor=function(id){ nav('/reader',{id:id}); };
-window.goHomeMain=function(){ nav('/home'); };
 window.openCommentsFor=function(aid){ nav('/comments',{aid:aid,page:'1'}); };
 function hasProgress(id){ var pr=getProgress(id); return !!(pr && pr.ch!==undefined); }
 function getProgress(id){
@@ -1712,6 +1629,77 @@ function failDecodeWorker(err){
     try{ w.reject(err||new Error('worker error')); }catch(e){}
   });
 }
+/* 主线程与 Worker 共用的分片算法：解密拼条、限宽限高并按 1400px 切块编码 */
+async function jmDecodePixels(src, sw, sh, num, targetWidth, mime, acquire, release, encode){
+  if(!sw||!sh) throw new Error('图片尺寸异常');
+  num=num||0;
+  // 无需解密、无需缩放且不超限的图片直接复用原始 Blob，避免画布重绘与重新编码
+  if(num<=0 && !(targetWidth>0 && targetWidth<sw) && sh<=12000 && sw*sh<=8000000 && mime.indexOf('image/gif')!==0){
+    return {raw:true, width:sw, height:sh};
+  }
+  var outW=sw, outH=sh;
+  if(targetWidth>0 && targetWidth<outW){
+    outH=Math.max(1,Math.round(outH*targetWidth/outW));
+    outW=targetWidth;
+  }
+  if(outH>12000){ outW=Math.max(1,Math.round(outW*12000/outH)); outH=12000; }
+  if(outW*outH>8000000){
+    var s=Math.sqrt(8000000/(outW*outH));
+    outW=Math.max(1,Math.floor(outW*s)); outH=Math.max(1,Math.floor(outH*s));
+  }
+  var tileH=1400;
+  var total=Math.max(1,Math.ceil(outH/tileH));
+  var parts=Math.max(1,num||1);
+  var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
+  var scaleOut=outH/sh;
+  async function encodeTile(t){
+    var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
+    var canvas=acquire(outW,th);
+    var ctx=canvas.getContext('2d',{alpha:false});
+    if(!ctx) throw new Error('画布不可用');
+    ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
+    ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
+    var drawSlice=function(ys,ye,d0,d1){
+      var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
+      if(c1<=c0) return;
+      var p0=(c0-d0)/(d1-d0), p1=(c1-d0)/(d1-d0);
+      var sy0=ys+p0*(ye-ys), sy1=ys+p1*(ye-ys);
+      if(sy1<=sy0) return;
+      ctx.drawImage(src,0,sy0,sw,sy1-sy0,0,c0-tileTop,outW,c1-c0);
+    };
+    if(num<=0){
+      drawSlice(0,sh,0,outH);
+    } else {
+      for(var i=0;i<num;i++){
+        var move=sliceBase;
+        var ySrc=sh-(sliceBase*(i+1))-sliceOver;
+        var yDst=sliceBase*i;
+        if(i===0){ move+=sliceOver; } else { yDst+=sliceOver; }
+        if(move<=0) continue;
+        var ys=Math.max(0,Math.min(sh,ySrc));
+        var yd=Math.max(0,Math.min(sh,yDst));
+        var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
+        var yeDst=Math.max(0,Math.min(sh,yDst+move));
+        if(yeSrc<=ys||yeDst<=yd) continue;
+        var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
+        drawSlice(ys,yeSrc,d0,d1);
+      }
+    }
+    var outBlob=await encode(canvas);
+    if(!outBlob) throw new Error('图片编码失败');
+    release(canvas);
+    return {blob:outBlob,width:outW,height:th};
+  }
+  var results=new Array(total), next=0;
+  async function runner(){
+    while(next<total){ var idx=next++; results[idx]=await encodeTile(idx); }
+  }
+  var runners=[];
+  var concurrency=Math.min(2,total);
+  for(var r=0;r<concurrency;r++) runners.push(runner());
+  await Promise.all(runners);
+  return {raw:false, width:outW, height:outH, tiles:results};
+}
 function getDecodeWorker(){
   if(decodeWorkerBroken) return null;
   if(decodeWorker) return decodeWorker;
@@ -1720,8 +1708,10 @@ function getDecodeWorker(){
     var proto=OffscreenCanvas.prototype;
     if(!proto || typeof proto.convertToBlob!=='function' || typeof proto.getContext!=='function'){ decodeWorkerBroken=true; return null; }
     var el=document.getElementById('jmDecodeWorker');
-    if(!el || !String(el.textContent||'').trim()){ decodeWorkerBroken=true; return null; }
-    var url=URL.createObjectURL(new Blob([el.textContent],{type:'application/javascript'}));
+    var workerText=el?String(el.textContent||'').trim():'';
+    if(!workerText){ decodeWorkerBroken=true; return null; }
+    var code=jmDecodePixels.toString()+'\n'+workerText;
+    var url=URL.createObjectURL(new Blob([code],{type:'application/javascript'}));
     var w=new Worker(url);
     w.onmessage=function(ev){
       var d=ev.data||{}; var waiter=decodeWaiters[d.id]; if(!waiter) return;
@@ -1794,84 +1784,23 @@ async function decodePageToTilesMain(blob, num, targetWidth){
     }
   }
   try {
-    if(!sw||!sh) throw new Error('图片尺寸异常');
-    num=num||0;
-    var mime=String(blob.type||'').toLowerCase();
-    if(num<=0 && !(targetWidth>0 && targetWidth<sw) && sh<=12000 && sw*sh<=8000000 && mime.indexOf('image/gif')!==0){
-      return {width:sw,height:sh,tiles:[{url:URL.createObjectURL(blob),blob:blob,width:sw,height:sh}]};
-    }
-    var outW=sw, outH=sh;
-    if(targetWidth>0 && targetWidth<outW){
-      outH=Math.max(1,Math.round(outH*targetWidth/outW));
-      outW=targetWidth;
-    }
-    if(outH>12000){ outW=Math.max(1,Math.round(outW*12000/outH)); outH=12000; }
-    if(outW*outH>8000000){
-      var s=Math.sqrt(8000000/(outW*outH));
-      outW=Math.max(1,Math.floor(outW*s)); outH=Math.max(1,Math.floor(outH*s));
-    }
-    var tileH=1400;
-    var total=Math.max(1,Math.ceil(outH/tileH));
-    var parts=Math.max(1,num||1);
-    var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
-    var scaleOut=outH/sh;
-    function acquire(w,h){
-      var c=mainTileCanvasPool.pop();
-      if(!c) c=document.createElement('canvas');
-      c.width=w; c.height=h;
-      return c;
-    }
-    function release(c){
-      try{ c.width=1; c.height=1; }catch(e){}
-      if(mainTileCanvasPool.length<4) mainTileCanvasPool.push(c);
-    }
-    async function encodeTile(t){
-      var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
-      var canvas=acquire(outW,th);
-      var ctx=canvas.getContext('2d',{alpha:false});
-      if(!ctx) throw new Error('画布不可用');
-      ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
-      ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
-      var drawSlice=function(ys,ye,d0,d1){
-        var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
-        if(c1<=c0) return;
-        var p0=(c0-d0)/(d1-d0), p1=(c1-d0)/(d1-d0);
-        var sy0=ys+p0*(ye-ys), sy1=ys+p1*(ye-ys);
-        if(sy1<=sy0) return;
-        ctx.drawImage(src,0,sy0,sw,sy1-sy0,0,c0-tileTop,outW,c1-c0);
-      };
-      if(num<=0){
-        drawSlice(0,sh,0,outH);
-      } else {
-        for(var i=0;i<num;i++){
-          var move=sliceBase;
-          var ySrc=sh-(sliceBase*(i+1))-sliceOver;
-          var yDst=sliceBase*i;
-          if(i===0){ move+=sliceOver; } else { yDst+=sliceOver; }
-          if(move<=0) continue;
-          var ys=Math.max(0,Math.min(sh,ySrc));
-          var yd=Math.max(0,Math.min(sh,yDst));
-          var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
-          var yeDst=Math.max(0,Math.min(sh,yDst+move));
-          if(yeSrc<=ys||yeDst<=yd) continue;
-          var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
-          drawSlice(ys,yeSrc,d0,d1);
-        }
-      }
-      var outBlob=await new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.82); });
-      if(!outBlob) throw new Error('图片编码失败');
-      release(canvas);
-      return {url:URL.createObjectURL(outBlob),blob:outBlob,width:outW,height:th};
-    }
-    var results=new Array(total), next=0;
-    async function runner(){
-      while(next<total){ var idx=next++; results[idx]=await encodeTile(idx); }
-    }
-    var runners=[];
-    var concurrency=Math.min(2,total);
-    for(var r=0;r<concurrency;r++) runners.push(runner());
-    await Promise.all(runners);
-    return {width:outW,height:outH,tiles:results};
+    var out=await jmDecodePixels(src, sw, sh, num, targetWidth, String(blob.type||'').toLowerCase(),
+      function(w,h){
+        var c=mainTileCanvasPool.pop();
+        if(!c) c=document.createElement('canvas');
+        c.width=w; c.height=h;
+        return c;
+      },
+      function(c){
+        try{ c.width=1; c.height=1; }catch(e){}
+        if(mainTileCanvasPool.length<4) mainTileCanvasPool.push(c);
+      },
+      function(canvas){ return new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.82); }); }
+    );
+    if(out.raw) return {width:sw,height:sh,tiles:[{url:URL.createObjectURL(blob),blob:blob,width:sw,height:sh}]};
+    return {width:out.width,height:out.height,tiles:out.tiles.map(function(t){
+      return {url:URL.createObjectURL(t.blob),blob:t.blob,width:t.width,height:t.height};
+    })};
   } finally {
     if(objUrl){ try{ URL.revokeObjectURL(objUrl); }catch(e){} }
     if(isBitmap && src && src.close){ try{ src.close(); }catch(e){} }
