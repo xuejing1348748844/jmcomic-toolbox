@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230233526">
+<meta name="app-version" content="20261230235219">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1305,7 +1305,7 @@ function cleanupReader(){
   if(!reader) return;
   flushReaderProgress();
   try {
-    clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer);
+    clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer); clearTimeout(reader.recycleTimer);
     reader.generation++;
     if(reader.loaded){ reader.loaded.forEach(function(info){ info.urls.forEach(function(u){try{URL.revokeObjectURL(u);}catch(e){}}); }); reader.loaded.clear(); }
     if(reader.pending) reader.pending.clear();
@@ -2533,7 +2533,6 @@ function unloadPageForReader(r,index){
     slot.style.aspectRatio=''; slot.style.height='';
   }
   slot.innerHTML='<div class="page-placeholder page-unloaded"><span>第 '+(index+1)+' 页</span></div>';
-  if(r.mode==='WEBTOON') r.slotGeomDirty=true;
 }
 function recycleLoadedPages(r){
   if(!r || !r.loaded || !r.loaded.size || !r.images || !r.images.length) return;
@@ -2541,6 +2540,16 @@ function recycleLoadedPages(r){
   var remove=[];
   r.loaded.forEach(function(info,idx){ if(idx<lo || idx>hi) remove.push(idx); });
   for(var i=0;i<remove.length;i++) unloadPageForReader(r,remove[i]);
+}
+/* 内存回收节流：滑动过程中不逐页删除 DOM，攒到 450ms 的间隙批量回收，兼顾内存与顺滑 */
+var RECYCLE_DELAY=450;
+function scheduleRecycle(r){
+  if(!r || r.recycleTimer) return;
+  r.recycleTimer=setTimeout(function(){
+    r.recycleTimer=null;
+    if(reader!==r || r.loadingChapter) return;
+    recycleLoadedPages(r);
+  }, RECYCLE_DELAY);
 }
 function updateReaderChrome(r){
   if(!r) return;
@@ -2695,7 +2704,7 @@ function setReaderPage(r, idx, requestAfter){
     updateReaderProgress(r);
     saveProgress(r.aid, r.chapterIdx, idx);
   }
-  if(requestAfter){ ensureReaderWindow(r); recycleLoadedPages(r); }
+  if(requestAfter){ ensureReaderWindow(r); scheduleRecycle(r); }
 }
 function stepReaderPage(delta){
   if(!reader) return;
@@ -2752,7 +2761,9 @@ function updateVisiblePage(r){
     }
   } else {
     // 条漫的页面位置缓存到 slotTops/slotBottoms，仅页面加载或布局变化时重建；滚动时二分查找当前页
-    if(r.slotGeomDirty || !r.slotTops || r.slotTops.length!==r.slots.length) rebuildReaderSlotMetrics(r);
+    // 滚动过程中沿用缓存几何，避免每帧为全部页面读取 offsetTop 触发同步重排（长条漫最容易卡在这里）
+    var needGeom=(r.slotGeomDirty || !r.slotTops || r.slotTops.length!==r.slots.length);
+    if(needGeom && !(r.scrolling && r.slotTops && r.slotTops.length===r.slots.length)) rebuildReaderSlotMetrics(r);
     var probe=r.scrollEl.scrollTop + (r.scrollEl.clientHeight||window.innerHeight||600)*0.45;
     best=findWebtoonPage(r, probe);
   }
@@ -2760,9 +2771,9 @@ function updateVisiblePage(r){
     r.pageIdx=best;
     updateReaderProgress(r);
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
-    // 滑到新页面后立即补充当前页附近的预加载窗口，保证继续滑动时图片已准备好；同时回收滑远的旧页面内存
+    // 滑动中只补预加载窗口，内存回收交给节流任务，避免滚动路径上频繁做 DOM 删除
     ensureReaderWindow(r);
-    recycleLoadedPages(r);
+    scheduleRecycle(r);
   }
 }
 function maybeAutoHideReaderControls(r, target){
@@ -2826,13 +2837,13 @@ function saveCachedTiles(key,decoded){
   } catch(e){}
 }
 function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
-var decodeActive=0, decodeNowQueue=[], decodeLazyQueue=[], decodeLazyTimer=null;
-var DECODE_CONCURRENCY=2, DECODE_LAZY_DELAY=90;
+var decodeActive=0, decodeLazyActive=0, decodeNowQueue=[], decodeLazyQueue=[], decodeLazyTimer=null;
+var DECODE_CONCURRENCY=2, DECODE_LAZY_CONCURRENCY=1, DECODE_LAZY_DELAY=60;
 /* 解码调度：当前页任务的解码优先进入解码槽；预读页面只有在解码线程空闲时才占用，且用户正在滑动时继续让位 */
 function withDecodeSlot(task, opts){
   opts=opts||{};
   return new Promise(function(resolve,reject){
-    var entry={task:task, resolve:resolve, reject:reject, check:opts.check||null};
+    var entry={task:task, resolve:resolve, reject:reject, check:opts.check||null, lazy:!!opts.lazy};
     (opts.lazy?decodeLazyQueue:decodeNowQueue).push(entry);
     pumpDecodeSlots();
   });
@@ -2841,8 +2852,10 @@ function startDecodeEntry(entry){
   // 真正开工前再确认一次：页面已经切走或已滑出窗口的任务直接丢弃，不浪费解码 CPU
   if(entry.check && !entry.check()){ entry.resolve(null); return; }
   decodeActive++;
+  if(entry.lazy) decodeLazyActive++;
   Promise.resolve().then(entry.task).then(entry.resolve,entry.reject).finally(function(){
     decodeActive--;
+    if(entry.lazy) decodeLazyActive=Math.max(0,decodeLazyActive-1);
     pumpDecodeSlots();
   });
 }
@@ -2852,15 +2865,15 @@ function scheduleLazyDecode(delay){
 }
 function pumpDecodeSlots(){
   while(decodeActive<DECODE_CONCURRENCY && decodeNowQueue.length) startDecodeEntry(decodeNowQueue.shift());
-  if(!decodeLazyQueue.length || decodeActive>=DECODE_CONCURRENCY) return;
-  // 预读解码让位规则：用户正在滑动或有紧急解码在跑时先等一会，空闲后再占用剩余解码槽
-  if((reader && reader.scrolling) || decodeActive>0){ scheduleLazyDecode(); return; }
-  while(decodeActive<DECODE_CONCURRENCY && decodeLazyQueue.length && !decodeNowQueue.length) startDecodeEntry(decodeLazyQueue.shift());
+  if(!decodeLazyQueue.length || decodeNowQueue.length) return;
+  // 预读解码常驻 1 条：滑动时也保持在后台把后面的页面解码好，同时始终留一个解码槽给当前页
+  if(decodeLazyActive>=DECODE_LAZY_CONCURRENCY || decodeActive>=DECODE_CONCURRENCY){ scheduleLazyDecode(); return; }
+  startDecodeEntry(decodeLazyQueue.shift());
   if(decodeLazyQueue.length) scheduleLazyDecode(DECODE_LAZY_DELAY*2);
 }
-var PAGE_LOAD_CONCURRENCY=3;
+var PAGE_LOAD_CONCURRENCY=5;
 var READER_WINDOW_BACK=1, READER_WINDOW_AHEAD=4;
-var READER_KEEP_BACK=2, READER_KEEP_AHEAD=7;
+var READER_KEEP_BACK=3, READER_KEEP_AHEAD=7;
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
@@ -2976,7 +2989,7 @@ async function loadPageForReader(r,index,gen){
     if(!fromCache && reader===r && r.generation===gen && r.loaded.has(index)){
       saveCachedTiles(cacheKey,decoded);
     }
-    if(reader===r && r.generation===gen) recycleLoadedPages(r);
+    if(reader===r && r.generation===gen) scheduleRecycle(r);
   } catch(e){
     if(reader===r && r.generation===gen && !r.loaded.has(index)) showPageError(r,index,e);
   } finally {
@@ -3042,9 +3055,16 @@ function friendlyPageError(e){
 function showPageLoading(r,index){
   if(!r || !r.slots || !r.slots[index] || r.loaded.has(index)) return;
   var slot=r.slots[index];
-  // 已在加载中的占位保持不动；被内存回收的页面重新进入窗口时再切回加载动画
+  // 已在加载中的占位保持不动；被内存回收的页面重新进入窗口时只切类名，避免滚动中重建 DOM 触发重排
   var currentPh=slot.querySelector('.page-placeholder');
-  if(currentPh && !currentPh.classList.contains('page-error') && !currentPh.classList.contains('page-unloaded')) return;
+  if(currentPh && !currentPh.classList.contains('page-error')){
+    if(currentPh.classList.contains('page-unloaded')){
+      currentPh.classList.remove('page-unloaded');
+      var txt=currentPh.querySelector('span');
+      if(txt && !r.scrolling) txt.textContent='正在加载第 '+(index+1)+' 页';
+    }
+    return;
+  }
   slot.className='page-slot';
   slot.innerHTML='<div class="page-placeholder"><span>正在加载第 '+(index+1)+' 页</span></div>';
 }
@@ -3078,7 +3098,7 @@ window.readerSeekEnd=function(v){
   // 拖动过程中只跳转不请求，松手后再补请求当前页附近窗口
   setReaderPage(reader, idx, false);
   ensureReaderWindow(reader);
-  recycleLoadedPages(reader);
+  scheduleRecycle(reader);
 };
 window.readerPrevChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx-1,0,false); };
 window.readerNextChapter=function(){ if(!reader) return; openChapter(reader,reader.chapterIdx+1,0,false); };
