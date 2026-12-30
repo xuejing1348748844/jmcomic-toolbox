@@ -1215,8 +1215,7 @@ function renderSearch(seq){
     +'<button class="tool-btn" onclick="doSearchByTag(1)">按ID/作品名搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(2)">按作者搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(3)">按标签搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(4)">按角色搜索</button>'
-    +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    +'<button class="tool-btn" onclick="doSearchByTag(4)">按角色搜索</button>';
   bindEnter('searchInput', function(){ doSearchByTag(0); });
 }
 var searchLabels=['综合搜索','按ID/作品名搜索','按作者搜索','按标签搜索','按角色搜索'];
@@ -1280,8 +1279,7 @@ function renderCategory(seq,p){
     +'<button class="tool-btn" onclick="openCategoryList(\'mr\')">最新</button>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mv\')">最多浏览</button>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mf\')">最多点赞</button>'
-    +'<button class="tool-btn" onclick="openCategoryList(\'mp\')">最多评论</button>'
-    +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    +'<button class="tool-btn" onclick="openCategoryList(\'mp\')">最多评论</button>';
   $view.innerHTML=html;
 }
 function refreshCatTimeUI(){
@@ -1416,12 +1414,12 @@ async function renderList(seq,p){
       if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
       html+='</div>'+pagerJumpHTML('/list', p);
     }
-    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button>'+(type==='favorites'?'':'<button class="tool-btn yellow" onclick="goBack()">返回</button>');
+    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button>';
     $view.innerHTML=html;
     hydrateCovers($view);
   } catch(e){
     if(isStale(seq)) return;
-    $view.innerHTML=errorHTML('加载失败',e,true);
+    $view.innerHTML=errorHTML('加载失败',e,false);
   }
 }
 
@@ -1510,7 +1508,7 @@ async function renderFavTags(seq){
     var html='<div class="section-title">收藏标签</div>';
     if(!tags.length) html+='<div class="empty-box">暂无收藏标签</div>';
     tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') html+='<div class="tag-item">• '+esc(t)+'</div>'; });
-    html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn" onclick="renderRoute()">刷新</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
