@@ -1078,7 +1078,7 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
     +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','dark')))+'）</button>'
-    +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+' · 纯网页版</div>';
+    +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>';
 }
 async function doPromptId(){
   var s=await promptModal('查看本子','输入本子 ID 或链接');
