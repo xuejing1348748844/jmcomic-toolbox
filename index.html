@@ -1272,18 +1272,35 @@ async function fetchPageBlob(photoId, filename){
 }
 
 async function decodePageToTiles(blob, num, targetWidth){
-  var url=URL.createObjectURL(blob);
+  var src=null, sw=0, sh=0, objUrl=null, isBitmap=false;
+  // iPhone Safari 优先让内核在解码时直接缩放到目标宽度，少一次整张大图缩放，明显更快
+  if(targetWidth>0 && typeof createImageBitmap==='function'){
+    try {
+      src=await createImageBitmap(blob,{resizeWidth:targetWidth,resizeQuality:'medium'});
+      isBitmap=true; sw=src.width; sh=src.height;
+      if(!sw||!sh){ try{src.close();}catch(e){} src=null; isBitmap=false; }
+    } catch(e){ src=null; isBitmap=false; }
+  }
+  if(!src){
+    objUrl=URL.createObjectURL(blob);
+    try {
+      var img=new Image(); img.decoding='async';
+      var loaded=new Promise(function(resolve,reject){
+        img.onload=function(){resolve();};
+        img.onerror=function(){reject(new Error('图片解码失败'));};
+      });
+      img.src=objUrl;
+      if(img.decode){ try{ await img.decode(); }catch(e){ await loaded; } } else { await loaded; }
+      sw=img.naturalWidth; sh=img.naturalHeight;
+      src=img;
+    } catch(e){
+      try{ URL.revokeObjectURL(objUrl); }catch(_e){}
+      throw e;
+    }
+  }
   try {
-    var img=new Image(); img.decoding='async';
-    var loaded=new Promise(function(resolve,reject){
-      img.onload=function(){resolve();};
-      img.onerror=function(){reject(new Error('图片解码失败'));};
-    });
-    img.src=url;
-    if(img.decode){ try{ await img.decode(); }catch(e){ await loaded; } } else { await loaded; }
-    var ow=img.naturalWidth, oh=img.naturalHeight;
-    if(!ow||!oh) throw new Error('图片尺寸异常');
-    var outW=ow, outH=oh;
+    if(!sw||!sh) throw new Error('图片尺寸异常');
+    var outW=sw, outH=sh;
     if(targetWidth>0 && targetWidth<outW){
       outH=Math.max(1,Math.round(outH*targetWidth/outW));
       outW=targetWidth;
@@ -1296,15 +1313,15 @@ async function decodePageToTiles(blob, num, targetWidth){
     var tileH=1400;
     var total=Math.max(1,Math.ceil(outH/tileH));
     var parts=Math.max(1,num||1);
-    var sliceBase=Math.floor(oh/parts), sliceOver=oh%parts;
-    var scaleOut=outH/oh;
+    var sliceBase=Math.floor(sh/parts), sliceOver=sh%parts;
+    var scaleOut=outH/sh;
     var tiles=[];
     for(var t=0;t<total;t++){
       var tileTop=t*tileH, th=Math.min(tileH,outH-tileTop);
       var canvas=document.createElement('canvas'); canvas.width=outW; canvas.height=th;
       var ctx=canvas.getContext('2d',{alpha:false});
       ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,outW,th);
-      ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='high'; }catch(e){}
+      ctx.imageSmoothingEnabled=true; try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
       // 只画落在当前分片内的一段，不向上下扩展，避免相邻分块重叠/拉伸
       var drawSlice=function(ys,ye,d0,d1){
         var c0=Math.max(tileTop,d0), c1=Math.min(tileTop+th,d1);
@@ -1312,35 +1329,36 @@ async function decodePageToTiles(blob, num, targetWidth){
         var p0=(c0-d0)/(d1-d0), p1=(c1-d0)/(d1-d0);
         var sy0=ys+p0*(ye-ys), sy1=ys+p1*(ye-ys);
         if(sy1<=sy0) return;
-        ctx.drawImage(img,0,sy0,ow,sy1-sy0,0,c0-tileTop,outW,c1-c0);
+        ctx.drawImage(src,0,sy0,sw,sy1-sy0,0,c0-tileTop,outW,c1-c0);
       };
       if(num<=0){
-        drawSlice(0,oh,0,outH);
+        drawSlice(0,sh,0,outH);
       } else {
         for(var i=0;i<num;i++){
           var move=sliceBase;
-          var ySrc=oh-(sliceBase*(i+1))-sliceOver;
+          var ySrc=sh-(sliceBase*(i+1))-sliceOver;
           var yDst=sliceBase*i;
           if(i===0){ move+=sliceOver; } else { yDst+=sliceOver; }
           if(move<=0) continue;
-          var ys=Math.max(0,Math.min(oh,ySrc));
-          var yd=Math.max(0,Math.min(oh,yDst));
-          var yeSrc=Math.max(0,Math.min(oh,ySrc+move));
-          var yeDst=Math.max(0,Math.min(oh,yDst+move));
+          var ys=Math.max(0,Math.min(sh,ySrc));
+          var yd=Math.max(0,Math.min(sh,yDst));
+          var yeSrc=Math.max(0,Math.min(sh,ySrc+move));
+          var yeDst=Math.max(0,Math.min(sh,yDst+move));
           if(yeSrc<=ys||yeDst<=yd) continue;
           // 目标坐标取整，相邻分块共用同一条边界，去掉亚像素白缝
           var d0=Math.round(yd*scaleOut), d1=Math.round(yeDst*scaleOut);
           drawSlice(ys,yeSrc,d0,d1);
         }
       }
-      var outBlob=await new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.86); });
+      var outBlob=await new Promise(function(resolve){ canvas.toBlob(resolve,'image/jpeg',0.82); });
       if(!outBlob) throw new Error('图片编码失败');
       tiles.push({url:URL.createObjectURL(outBlob),width:outW,height:th});
       canvas.width=0; canvas.height=0;
     }
     return {width:outW,height:outH,tiles:tiles};
   } finally {
-    try{ URL.revokeObjectURL(url); }catch(e){}
+    if(objUrl){ try{ URL.revokeObjectURL(objUrl); }catch(e){} }
+    if(isBitmap && src && src.close){ try{ src.close(); }catch(e){} }
   }
 }
 async function renderReader(seq, p){
@@ -1565,28 +1583,43 @@ function requestPage(r, index){
         decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
         return;
       }
-      renderPageTiles(r,index,decoded);
+      await renderPageTiles(r,index,decoded,gen);
     } catch(e){
       if(reader===r && r.generation===gen) showPageError(r,index,e);
     }
   }).catch(function(){});
 }
-function renderPageTiles(r,index,decoded){
+async function renderPageTiles(r,index,decoded,gen){
   var slot=r.slots[index];
   if(!slot){
     decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
     return;
   }
+  // 先把每个分片图片真正解码完成再挂到页面上，避免 Safari 显示后异步解码时出现空白/消失再重现
+  var imgs=[];
+  for(var k=0;k<decoded.tiles.length;k++){
+    var t=decoded.tiles[k];
+    var img=new Image();
+    img.className='page-tile'; img.alt='第 '+(index+1)+' 页'; img.draggable=false;
+    img.loading='eager'; img.decoding='sync';
+    img.src=t.url;
+    imgs.push(img);
+  }
+  await Promise.all(imgs.map(function(im){
+    if(!im.decode) return Promise.resolve();
+    return im.decode().catch(function(){});
+  }));
+  if(reader!==r || r.generation!==gen || r.loaded.has(index)){
+    decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} });
+    return;
+  }
+  slot=r.slots[index];
+  if(!slot) return;
   var oldH=slot.offsetHeight, oldTop=slot.offsetTop, scrollTop=r.scrollEl.scrollTop;
   slot.className='page-slot loaded';
   slot.style.height=''; slot.style.aspectRatio=decoded.width+' / '+decoded.height;
   var frag=document.createDocumentFragment();
-  decoded.tiles.forEach(function(t){
-    var img=document.createElement('img');
-    img.className='page-tile'; img.src=t.url; img.alt='第 '+(index+1)+' 页'; img.draggable=false;
-    img.loading='eager'; img.decoding='async';
-    frag.appendChild(img);
-  });
+  imgs.forEach(function(im){ frag.appendChild(im); });
   slot.innerHTML=''; slot.appendChild(frag);
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height});
   requestAnimationFrame(function(){
