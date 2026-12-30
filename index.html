@@ -1248,7 +1248,6 @@ async function renderCategories(seq){
       var href=hrefFor('/category',{cid:id,name:name});
       html+='<button class="tool-btn" data-href="'+esc(href)+'">'+esc(name+' ('+id+')')+'</button>';
     });
-    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
@@ -1294,7 +1293,7 @@ async function renderHotTags(seq){
       var href=hrefFor('/list',{type:'search',tag:'3',q:String(t),title:title,page:'1'});
       html+='<button class="tool-btn" data-href="'+esc(href)+'"># '+esc(t)+'</button>';
     });
-    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button><button class="tool-btn yellow" onclick="goBack()">返回</button>';
+    html+='<button class="tool-btn" onclick="renderRoute()">刷新</button>';
     $view.innerHTML=html;
   } catch(e){
     if(isStale(seq)) return;
