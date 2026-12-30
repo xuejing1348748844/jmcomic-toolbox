@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230223445">
+<meta name="app-version" content="20261230225159">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -983,19 +983,30 @@ var api = {
   chapterMeta: async function(photoId){
     var sid='220980', aid=String(photoId), okMeta=false;
     try {
-      var ts=Math.floor(Date.now()/1000);
-      var base=domains[0];
-      var url=base+'/chapter_view_template?'+encQuery({id:String(photoId),mode:'vertical',page:'0',app_img_shunt:'1',express:'off',v:String(ts)});
-      var headers=signedHeaders(ts, CONTENT_SECRET, !!auth.jwt);
-      var ctrl=new AbortController(); var timer=setTimeout(function(){try{ctrl.abort();}catch(e){}},3500);
-      var resp=await fetch(url,{headers:headers,signal:ctrl.signal,credentials:'omit',cache:'no-store'});
-      clearTimeout(timer);
-      if(resp.ok){
-        var txt=await resp.text();
-        var ms=txt.match(/var\s+scramble_id\s*=\s*(\d+)/); if(ms){ sid=ms[1]; okMeta=true; }
-        var ma=txt.match(/var\s+aid\s*=\s*(\d+)/); if(ma){ aid=ma[1]; if(ms) okMeta=true; }
-      }
-    } catch(e){ clearTimeout(timer); }
+      var res=await raceHosts(domains.slice(), function(base, hi, ok, fail){
+        var ts=Math.floor(Date.now()/1000);
+        var url=base+'/chapter_view_template?'+encQuery({id:String(photoId),mode:'vertical',page:'0',app_img_shunt:'1',express:'off',v:String(ts)});
+        var headers=signedHeaders(ts, CONTENT_SECRET, !!auth.jwt);
+        var ctrl=new AbortController();
+        var done=false;
+        function cleanup(){ clearTimeout(timer); }
+        var timer=setTimeout(function(){ if(done) return; done=true; try{ctrl.abort();}catch(e){} fail(new Error('章节模板超时')); }, 3500);
+        fetch(url,{headers:headers,signal:ctrl.signal,credentials:'omit',cache:'no-store'}).then(function(resp){
+          if(!resp.ok) throw new Error('HTTP '+resp.status);
+          return resp.text();
+        }).then(function(txt){
+          if(done) return; done=true; cleanup();
+          var ms=txt.match(/var\s+scramble_id\s*=\s*(\d+)/);
+          var ma=txt.match(/var\s+aid\s*=\s*(\d+)/);
+          if(!ms){ fail(new Error('章节模板数据异常')); return; }
+          ok({ scrambleId:ms[1], aid:ma?ma[1]:String(photoId), ok:true });
+        }).catch(function(e){
+          if(done) return; done=true; cleanup(); fail(e);
+        });
+        return function(){ if(done) return; done=true; cleanup(); try{ctrl.abort();}catch(e){} };
+      });
+      if(res && res.value){ sid=res.value.scrambleId; aid=res.value.aid; okMeta=true; }
+    } catch(e){}
     return { scrambleId:sid, aid:aid, ok:okMeta };
   },
   toggleFavorite: async function(aid){ var d=await apiPostObj('/favorite',{aid:String(aid)}); return String(d.type||''); },
@@ -1234,6 +1245,7 @@ function doGuestEnter(){ gateShowForm=false; nav('/home'); }
 /* ----------------------------- 路由渲染 ----------------------------- */
 function cleanupReader(){
   if(!reader) return;
+  flushReaderProgress();
   try {
     clearTimeout(reader.scrollTimer); clearTimeout(reader.prefetchTimer);
     reader.generation++;
@@ -1809,7 +1821,25 @@ function getProgress(id){
   try { var raw=store.get('jm_progress_'+id,''); if(!raw) return null; var o=JSON.parse(raw); if(o && typeof o.ch==='number' && typeof o.pg==='number') return o; } catch(e){}
   return null;
 }
-function saveProgress(id,ch,pg){ store.set('jm_progress_'+id, JSON.stringify({ch:ch,pg:pg})); store.set('jm_read_'+id,'1'); }
+var progressPending=null, progressTimer=0;
+function writeProgress(p){
+  store.set('jm_progress_'+p.id, JSON.stringify({ch:p.ch,pg:p.pg}));
+  store.set('jm_read_'+p.id,'1');
+}
+function flushProgress(){
+  if(progressTimer){ clearTimeout(progressTimer); progressTimer=0; }
+  if(progressPending){ var p=progressPending; progressPending=null; writeProgress(p); }
+}
+function saveProgressNow(id,ch,pg){ writeProgress({id:id,ch:ch,pg:pg}); }
+function saveProgress(id,ch,pg){
+  progressPending={id:id,ch:ch,pg:pg};
+  if(progressTimer) return;
+  progressTimer=setTimeout(function(){ progressTimer=0; flushProgress(); }, 250);
+}
+function flushReaderProgress(){
+  if(reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx);
+  flushProgress();
+}
 function openAuthorWorks(firstAuthor){
   nav('/list',{type:'author',author:firstAuthor,title:'作者作品（'+firstAuthor+'）',page:'1'});
 }
@@ -2479,6 +2509,7 @@ async function openChapter(r, idx, startPage, initial){
   if(idx<0){ if(!initial) toast('已经是第一话'); return; }
   if(idx>=r.chapters.length){ if(!initial) toast('已经是最后一话'); return; }
   var gen=++r.generation;
+  flushProgress();
   r.loadingChapter=true;
   r.scrolling=false;
   clearTimeout(r.scrollTimer); clearTimeout(r.prefetchTimer);
@@ -2522,7 +2553,7 @@ async function openChapter(r, idx, startPage, initial){
     r.failedChapterIdx=null; r.failedStartPage=0;
     renderReaderSlots(r);
     updateReaderChrome(r);
-    saveProgress(r.aid,r.chapterIdx,r.pageIdx);
+    saveProgressNow(r.aid,r.chapterIdx,r.pageIdx);
     hideReaderOverlay();
     requestAnimationFrame(function(){
       if(reader!==r || r.generation!==gen) return;
@@ -2707,18 +2738,17 @@ function ensurePageQueue(r){
 }
 function requestAllPages(r){
   if(!r || !r.images || !r.images.length) return;
-  // 进入章节后自动把本章全部页面加入队列：当前页及前后相邻页优先，其余按顺序排队
+  // 进入章节后自动把本章全部页面加入队列：按距当前页由近到远排序，当前页及前后相邻页优先
   ensurePageQueue(r);
-  var n=r.images.length, seen={}, k;
-  var order=[r.pageIdx, r.pageIdx+1, r.pageIdx-1];
-  for(k=0;k<order.length;k++){
-    var idx=order[k];
-    if(idx<0 || idx>=n || seen[idx] || r.loaded.has(idx) || r.pending.has(idx)) continue;
-    seen[idx]=1; r.pending.add(idx); r.pageQueue.push(idx);
+  var n=r.images.length;
+  function addPage(idx){
+    if(idx<0 || idx>=n || r.loaded.has(idx) || r.pending.has(idx)) return;
+    r.pending.add(idx); r.pageQueue.push(idx);
   }
-  for(k=0;k<n;k++){
-    if(seen[k] || r.loaded.has(k) || r.pending.has(k)) continue;
-    seen[k]=1; r.pending.add(k); r.pageQueue.push(k);
+  addPage(r.pageIdx); addPage(r.pageIdx+1); addPage(r.pageIdx-1);
+  for(var d=2; d<n; d++){
+    addPage(r.pageIdx+d);
+    addPage(r.pageIdx-d);
   }
   pumpPageQueue(r);
 }
@@ -2873,7 +2903,7 @@ function showPageError(r,index,e){
 }
 window.readerBack=function(){
   var saved=reader;
-  if(saved && saved.images.length) saveProgress(saved.aid,saved.chapterIdx,saved.pageIdx);
+  if(saved && saved.images.length){ saveProgress(saved.aid,saved.chapterIdx,saved.pageIdx); flushProgress(); }
   var id=saved?saved.aid:'';
   if(saved && saved.backHash){ history.back(); return; }
   if(id) nav('/detail',{id:id}); else nav('/home');
@@ -2916,8 +2946,8 @@ function onWindowResize(){
 }
 window.addEventListener('resize', onWindowResize);
 window.addEventListener('orientationchange', onWindowResize);
-window.addEventListener('beforeunload', function(){ if(reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); });
-document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden' && reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx); });
+window.addEventListener('beforeunload', flushReaderProgress);
+document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='hidden') flushReaderProgress(); });
 
 /* ----------------------------- 版本更新检测 ----------------------------- */
 var APP_UPDATE_SHOWN=false, APP_UPDATE_TIMER=null;
