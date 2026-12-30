@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230220915">
+<meta name="app-version" content="20261230222145">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -254,7 +254,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-overlay .tool-btn{max-width:220px;}
 .comment-user{color:var(--pink);font-size:13px;font-weight:600;margin-bottom:4px;}
 .comment-text{color:var(--white);font-size:15px;line-height:1.45;white-space:pre-wrap;word-break:break-word;}
-.tag-item{padding:9px 2px;border-bottom:1px solid var(--tag-line);font-size:15px;color:var(--white);line-height:1.45;}
 
 .app-update-mask{position:fixed;inset:0;z-index:9999;background:var(--sheet-mask);display:flex;align-items:center;justify-content:center;padding:24px;}
 .app-update-box{width:min(320px,100%);background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:20px 18px;text-align:center;box-shadow:var(--shadow);}
@@ -623,39 +622,72 @@ async function getCachedCoverUrl(id){
   } catch(e){}
   return null;
 }
-function raceCoverRound(id, suffix){
+var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800;
+/* 封面与漫画图片共用：先用当前最优线路，失败或超过备用等待时间后并行启用备用线路 */
+function raceHosts(hosts, startHost){
   return new Promise(function(resolve){
-    var hosts=mergedImageHosts();
-    if(!hosts.length){ resolve(null); return; }
-    var done=false, pending=hosts.length, timers=[], imgs=[];
+    if(!hosts || !hosts.length){ resolve({error:new Error('无可用线路')}); return; }
+    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null;
     function finish(res){
-      if(done) return;
-      done=true;
-      timers.forEach(function(t){ try{ clearTimeout(t); }catch(e){} });
-      imgs.forEach(function(img){ try{ img.onload=null; img.onerror=null; img.src='data:,'; }catch(e){} });
+      if(done) return; done=true;
+      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
+      entries.forEach(function(en){
+        if(en && en.abort){ try{ en.abort(); }catch(e){} }
+      });
       resolve(res);
     }
-    hosts.forEach(function(host,i){
-      var url='https://'+host+'/media/albums/'+encodeURIComponent(id)+suffix;
-      var settled=false, img=new Image();
-      imgs[i]=img;
-      function fail(){
-        if(done || settled) return;
-        settled=true;
-        pending--;
-        if(pending<=0) finish(null);
-      }
-      img.onload=function(){
-        if(done || settled) return;
-        if(!img.naturalWidth || !img.naturalHeight){ fail(); return; }
-        settled=true;
-        finish({url:url, host:host});
-      };
-      img.onerror=fail;
-      img.src=url;
-      timers[i]=setTimeout(fail, HOST_DOWNLOAD_TIMEOUT);
-    });
+    function fail(hi,err){
+      var en=entries[hi];
+      if(!en || en.settled || done) return;
+      en.settled=true;
+      if(en.abort){ try{ en.abort(); }catch(e){} }
+      lastErr=err||new Error('网络异常');
+      pending--;
+      if(hi===0){ if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; } startFallbacks(); }
+      if(pending<=0) finish({error:lastErr});
+    }
+    function succeed(hi,value){
+      if(done || !entries[hi] || entries[hi].settled) return;
+      entries[hi].settled=true;
+      finish({host:hosts[hi], value:value});
+    }
+    function start(hi){
+      if(done || entries[hi]) return;
+      var en={settled:false, abort:null}; entries[hi]=en;
+      en.abort=startHost(hosts[hi], hi, function(value){ succeed(hi,value); }, function(err){ fail(hi,err); });
+    }
+    function startFallbacks(){
+      if(done) return;
+      for(var hi=1; hi<hosts.length; hi++) start(hi);
+    }
+    start(0);
+    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, HOST_FALLBACK_DELAY);
   });
+}
+function loadCoverHost(host, id, suffix, onOk, onFail){
+  var url='https://'+host+'/media/albums/'+encodeURIComponent(id)+suffix;
+  var img=new Image(), timer=null, done=false;
+  function cleanup(){
+    clearTimeout(timer);
+    img.onload=null; img.onerror=null;
+    try{ img.src='data:,'; }catch(e){}
+  }
+  function fail(){ if(done) return; done=true; cleanup(); onFail(new Error('封面加载失败')); }
+  function ok(){
+    if(done) return;
+    if(!img.naturalWidth || !img.naturalHeight){ fail(); return; }
+    done=true; cleanup(); onOk(url);
+  }
+  img.onload=ok;
+  img.onerror=fail;
+  img.src=url;
+  timer=setTimeout(fail, HOST_DOWNLOAD_TIMEOUT);
+  return function(){ if(done) return; done=true; cleanup(); };
+}
+function raceCoverRound(id, suffix){
+  return raceHosts(mergedImageHosts(), function(host, hi, ok, fail){
+    return loadCoverHost(host, id, suffix, ok, fail);
+  }).then(function(res){ return (res && res.value) ? {url:res.value, host:res.host} : null; });
 }
 function loadCoverUrl(id){
   if(!id) return Promise.reject(new Error('缺少封面 ID'));
@@ -955,14 +987,11 @@ var api = {
   },
   toggleFavorite: async function(aid){ var d=await apiPostObj('/favorite',{aid:String(aid)}); return String(d.type||''); },
   favoriteFolder: async function(page, folderId, order){ return await apiGetObj('/favorite',{page:String(page),folder_id:String(folderId),o:order}); },
-  trackingList: async function(page){ return await apiPostObj('/album_tracking',{page:String(page)}); },
   watchList: async function(page){ var d=await apiGetData('/watch_list',{page:String(page)}); if(Array.isArray(d)) return {list:d}; return d||{}; },
   daily: async function(){ return await apiGetObj('/daily',{user_id:auth.uid}); },
   dailyCheck: async function(){ var d=await api.daily(); var did=String(d.daily_id||''); if(!did) throw new Error('签到信息缺少 daily_id'); return await apiPostObj('/daily_chk',{user_id:auth.uid,daily_id:did}); },
   comments: async function(aid,page){ return await apiGetObj('/forum',{mode:'all',page:String(page),aid:String(aid)}); },
   sendComment: async function(aid, content){ return await apiPostObj('/comment',{aid:String(aid),comment:content}); },
-  favoriteTags: async function(){ var d=await apiGetData('/tags_favorite',null); if(Array.isArray(d)) return d; if(d&&Array.isArray(d.list)) return d.list; return []; },
-  updateFavoriteTags: async function(action,tags){ return await apiPostObj('/tags_favorite_update',{type:action,tags:tags}); }
 };
 
 /* 仅保留高画质：统一输出宽度与缓存标识，避免旧的多画质分支散落各处 */
@@ -975,7 +1004,6 @@ async function getAlbumCached(id){
   if(cached && cached.value){
     album=cached.value;
     albumCache.set(id,album);
-    if(!cached.fresh){ api.album(id).then(function(a){ albumCache.set(id,a); cacheWrite('jm_c_album_'+id,a); }).catch(function(){}); }
     return album;
   }
   album=await api.album(id);
@@ -1104,16 +1132,17 @@ function setShell(title, opts){
 function goHistoryBack(){
   if(history.length>1) history.back(); else nav('/home');
 }
-var directoryPaths={'/home':1,'/search':1,'/week':1,'/categories':1,'/category':1,'/hotTags':1,'/list':1,'/favTags':1};
+var directoryPaths={'/home':1,'/search':1,'/week':1,'/categories':1,'/category':1,'/hotTags':1,'/list':1};
 var dirStack=[];
 try {
   var savedDirStack=JSON.parse(sessionStorage.getItem('jm_dir_stack')||'[]');
   if(Array.isArray(savedDirStack)) dirStack=savedDirStack.filter(function(x){ return typeof x==='string' && x.indexOf('#/')===0; });
 } catch(e){}
 function isDirectoryRoute(r){ return !!(r && directoryPaths[r.path]); }
+function isStackRoute(r){ return isDirectoryRoute(r) || !!(r && r.path==='/detail'); }
 function saveDirStack(){ try{ sessionStorage.setItem('jm_dir_stack',JSON.stringify(dirStack)); }catch(e){} }
 function rememberDirectoryRoute(r){
-  if(!isDirectoryRoute(r)) return;
+  if(!isStackRoute(r)) return;
   var h=location.hash||hrefFor(r.path,r.params);
   if(!dirStack.length) dirStack.push('#/home');
   var existing=dirStack.lastIndexOf(h);
@@ -1127,7 +1156,7 @@ function rememberDirectoryRoute(r){
 function goDirectoryBack(){
   var cur=parseHash();
   var curHash=location.hash||hrefFor(cur.path,cur.params);
-  if(isDirectoryRoute(cur)){
+  if(isStackRoute(cur)){
     if(dirStack.length && dirStack[dirStack.length-1]===curHash){ dirStack.pop(); }
     else {
       var ix=dirStack.lastIndexOf(curHash);
@@ -1233,6 +1262,7 @@ async function renderRoute(){
   var r=parseHash();
   var curHash=location.hash||hrefFor(r.path,r.params);
   var prevHash=lastRouteHash, prevPath=lastRoutePath;
+  if(prevPath==='/login' && r.path!=='/login' && pendingAction) pendingAction=null;
   lastPrevRouteHash=prevHash; lastPrevRoutePath=prevPath;
   if(prevHash && prevHash!==curHash && prevPath && directoryPaths[prevPath]){
     dirScrollMem[prevHash]=window.scrollY||window.pageYOffset||0;
@@ -1259,7 +1289,6 @@ async function renderRoute(){
       case '/detail': renderDetail(seq, r.params); break;
       case '/reader': renderReader(seq, r.params); break;
       case '/comments': renderComments(seq, r.params); break;
-      case '/favTags': renderFavTags(seq); break;
       case '/theme': renderTheme(seq); break;
       default: nav('/home'); break;
     }
@@ -1382,14 +1411,6 @@ function renderHome(seq){
     +'<div class="server-status checking" id="serverStatusBox" role="status" aria-live="polite"><span class="server-status-dot"></span><span>服务器连接：<span id="serverStatusText">检测中…</span></span></div>';
   refreshServerStatus(seq);
 }
-async function doPromptId(){
-  var s=await promptModal('查看本子','输入本子 ID 或链接');
-  if(s===null||s==='') return;
-  var id=parseJmId(s);
-  if(!id){ toast('无法识别的本子 ID 或链接'); return; }
-  nav('/detail',{id:id});
-}
-window.doPromptId=doPromptId;
 window.navToSearch=function(){ nav('/search'); };
 window.navToLogin=function(){ if(auth.jwt) loginShowForm=false; else loginShowForm=true; nav('/login'); };
 window.navToTheme=function(){ nav('/theme'); };
@@ -1653,7 +1674,6 @@ async function fetchListPage(p, page){
   else if(type==='category'){ d=await api.categoriesFilter(page, p.cid||'0', p.order||'mr', p.time||'all'); }
   else if(type==='week'){ d=await api.weekFilter('', p.wtype||'manga', page); }
   else if(type==='favorites'){ d=await api.favoriteFolder(page, p.folder||'0', 'mr'); }
-  else if(type==='tracking'){ d=await api.trackingList(page); }
   else if(type==='author'){ d=await api.search(p.author||'', 2, page, 'mr','all'); }
   else { throw new Error('未知列表类型'); }
   var res=pageFromObj(d, page, pageSizeHint || (page>1?20:0));
@@ -1662,6 +1682,7 @@ async function fetchListPage(p, page){
 }
 async function renderList(seq,p){
   var title=p.title||'列表'; var page=parseInt(p.page||'1',10)||1; var type=p.type||'latest';
+  if(type==='history' && lastPrevRoutePath!=='/list') historyResetCache();
   var paged=(type!=='random' && type!=='week');
   setShell(title);
   $view.innerHTML='<div class="list-head">'+esc(title+'  |  第 '+page+' 页  |  正在加载…')+'</div>'+loadingHTML('正在加载内容');
@@ -1801,28 +1822,7 @@ function toggleFavoriteFor(aid, fav){
   });
 }
 
-/* ----------------------------- 收藏标签 / 个人信息 / 评论 / 帮助 ----------------------------- */
-async function renderFavTags(seq){
-  setShell('收藏标签');
-  $view.innerHTML=loadingHTML('正在加载收藏标签');
-  try {
-    var tags=await api.favoriteTags();
-    if(isStale(seq)) return;
-    var html='<div class="section-title">收藏标签</div>';
-    if(!tags.length) html+='<div class="empty-box">暂无收藏标签</div>';
-    tags.forEach(function(t){ if(t!==null&&t!==undefined&&String(t)!=='') html+='<div class="tag-item">• '+esc(t)+'</div>'; });
-    html+='<button class="tool-btn" onclick="doFavTagAction(\'add\')">添加收藏标签</button><button class="tool-btn red" onclick="doFavTagAction(\'remove\')">移除收藏标签</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
-    $view.innerHTML=html;
-  } catch(e){
-    if(isStale(seq)) return;
-    $view.innerHTML=errorHTML('加载失败',e,false);
-  }
-}
-window.doFavTagAction=async function(action){
-  var title=action==='add'?'添加标签':'移除标签';
-  var text=await promptModal(title,'多个标签用逗号分隔'); if(text===null||text==='') return;
-  try { await api.updateFavoriteTags(action,text); toast(action==='add'?'标签已添加':'标签已移除'); renderRoute(); } catch(e){ toast('操作失败：'+e.message); }
-};
+/* ----------------------------- 评论 / 主题 ----------------------------- */
 async function renderComments(seq,p){
   var aid=String(p.aid||''); var page=parseInt(p.page||'1',10)||1;
   setShell('评论');
@@ -1832,13 +1832,14 @@ async function renderComments(seq,p){
     if(isStale(seq)) return;
     var total=parseInt(d.total||0,10)||0;
     var list=Array.isArray(d.list)?d.list:(Array.isArray(d.content)?d.content:[]);
+    var hasMore=total>0?(page*20<total):(list.length>=20);
     var html='<div class="section-title">评论 JM'+esc(aid)+' · 第 '+page+' 页'+(total>0?(' · 共 '+total+' 条'):'')+'</div>';
     if(!list.length) html+='<div class="empty-box">暂无评论</div>';
     list.forEach(function(c){ if(!c||typeof c!=='object') return; var uname=c.username||c.nickname||c.uid||'用户'; html+='<div class="info-card" style="margin-bottom:8px;"><div class="comment-user">'+esc(uname)+'</div><div class="comment-text">'+esc(stripHtml(c.content||''))+'</div></div>'; });
-    if(page>1 || list.length>=20){
+    if(page>1 || hasMore){
       html+='<div class="two-col">';
       if(page>1) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page-1)}))+'">上一页</button>';
-      if(list.length>=20) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
+      if(hasMore) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
       html+='</div>'+pagerJumpHTML('/comments',{aid:aid},total>0?Math.max(1,Math.ceil(total/20)):0);
     }
     html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
@@ -1915,75 +1916,50 @@ function calcScrambleNum(scrambleId, hashAid, filename){
   return num*2+2;
 }
 
-var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000;
 function pageMemKey(photoId, filename){ return String(photoId)+'|'+String(filename); }
-function raceImageHosts(photoId, filename, hosts){
-  return new Promise(function(resolve){
-    if(!hosts || !hosts.length){ resolve({error:new Error('无可用图片线路')}); return; }
-    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null;
-    function finish(res){
-      if(done) return; done=true;
-      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
-      entries.forEach(function(en){
-        if(!en) return;
-        try{ clearTimeout(en.timer); }catch(e){}
-        try{ en.ctrl.abort(); }catch(e){}
-      });
-      resolve(res);
-    }
-    function fail(hi,msg){
-      var en=entries[hi];
-      if(!en || en.settled || done) return;
-      en.settled=true;
-      try{ clearTimeout(en.timer); }catch(e){}
-      try{ en.ctrl.abort(); }catch(e){}
-      lastErr=new Error(msg);
-      pending--;
-      // 主力线路快速失败时立刻启用备用线路，不必等待全部超时
-      if(hi===0){ if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; } startFallbacks(); }
-      if(pending<=0) finish({error:lastErr});
-    }
-    function startHost(hi){
-      if(done || entries[hi]) return;
-      var host=hosts[hi];
-      var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
-      var en={ctrl:new AbortController(), timer:null, settled:false}; entries[hi]=en;
-      function armTimeout(ms,msg){
-        try{ clearTimeout(en.timer); }catch(e){}
-        en.timer=setTimeout(function(){
-          if(en.settled || done) return;
-          try{ en.ctrl.abort(); }catch(e){}
-          fail(hi,msg);
-        }, ms);
-      }
-      // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
-      armTimeout(HOST_CONNECT_TIMEOUT,'连接超时');
-      fetch(url,{credentials:'omit',signal:en.ctrl.signal,cache:'no-store'}).then(async function(resp){
-        if(done || en.settled) return;
-        if(!resp.ok) throw new Error('HTTP '+resp.status);
-        var ct=(resp.headers.get('content-type')||'').toLowerCase();
-        if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
-        armTimeout(HOST_DOWNLOAD_TIMEOUT,'下载超时');
-        var blob=await resp.blob();
-        if(done || en.settled) return;
-        if(blob.size<512) throw new Error('图片文件无效');
-        en.settled=true;
-        try{ clearTimeout(en.timer); }catch(e){}
-        finish({blob:blob, host:host});
-      }).catch(function(e){
-        if(done || en.settled) return;
-        var msg=(e&&e.message)?String(e.message):'网络异常';
-        if(e && (e.name==='AbortError' || msg==='Fetch is aborted' || msg==='The operation was aborted.')) msg='下载超时';
-        fail(hi,msg);
-      });
-    }
-    function startFallbacks(){
+function loadPhotoHost(host, photoId, filename, onOk, onFail){
+  var ctrl=new AbortController(), timer=null, done=false;
+  function cleanup(){ clearTimeout(timer); }
+  function fail(msg){
+    if(done) return; done=true; cleanup();
+    onFail(new Error(msg));
+  }
+  function ok(blob){
+    if(done) return; done=true; cleanup();
+    onOk(blob);
+  }
+  function armTimeout(ms,msg){
+    clearTimeout(timer);
+    timer=setTimeout(function(){
       if(done) return;
-      for(var hi=1; hi<hosts.length; hi++) startHost(hi);
-    }
-    // 先用当前最优线路，正常时每页只发一个请求，避免同时请求全部线路造成限流；主力失败或过慢再并行启用备用线路
-    startHost(0);
-    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, 1800);
+      try{ ctrl.abort(); }catch(e){}
+      fail(msg);
+    }, ms);
+  }
+  var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
+  // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
+  armTimeout(HOST_CONNECT_TIMEOUT,'连接超时');
+  fetch(url,{credentials:'omit',signal:ctrl.signal,cache:'no-store'}).then(async function(resp){
+    if(done) return;
+    if(!resp.ok) throw new Error('HTTP '+resp.status);
+    var ct=(resp.headers.get('content-type')||'').toLowerCase();
+    if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
+    armTimeout(HOST_DOWNLOAD_TIMEOUT,'下载超时');
+    var blob=await resp.blob();
+    if(done) return;
+    if(blob.size<512) throw new Error('图片文件无效');
+    ok(blob);
+  }).catch(function(e){
+    if(done) return;
+    var msg=(e&&e.message)?String(e.message):'网络异常';
+    if(e && (e.name==='AbortError' || msg==='Fetch is aborted' || msg==='The operation was aborted.')) msg='下载超时';
+    fail(msg);
+  });
+  return function(){ if(done) return; done=true; cleanup(); try{ ctrl.abort(); }catch(e){} };
+}
+function raceImageHosts(photoId, filename, hosts){
+  return raceHosts(hosts, function(host, hi, ok, fail){
+    return loadPhotoHost(host, photoId, filename, ok, fail);
   });
 }
 async function fetchPageBlob(photoId, filename){
@@ -2001,11 +1977,11 @@ async function fetchPageBlob(photoId, filename){
     if(round>0) await new Promise(function(resolve){ setTimeout(resolve, retryDelays[round]); });
     if(!hosts.length) break;
     var winner=await raceImageHosts(photoId, filename, hosts);
-    if(winner && winner.blob){
+    if(winner && winner.value){
       setImageHost(winner.host);
-      pageBlobMem.set(memKey,winner.blob);
-      try{ idbPut('blobs',blobKey,winner.blob).catch(function(){}); }catch(e){}
-      return winner.blob;
+      pageBlobMem.set(memKey,winner.value);
+      try{ idbPut('blobs',blobKey,winner.value).catch(function(){}); }catch(e){}
+      return winner.value;
     }
     if(winner && winner.error) lastErr=winner.error;
   }
