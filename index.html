@@ -2046,13 +2046,13 @@ function requestPage(r, index){
     try {
       // 优先直接读取上次已解码/已拼接好的分片缓存，命中后跳过下载和解码
       var decoded=await loadCachedTiles(cacheKey);
+      var fromCache=!!decoded;
       if(reader!==r || r.generation!==gen){ revokeDecodedTiles(decoded); return; }
       if(!decoded){
         var num=calcScrambleNum(r.scrambleId, r.decodeAid||pid, filename);
         var blob=await fetchPageBlob(pid, filename);
         if(reader!==r || r.generation!==gen || r.scrolling) return;
         decoded=await decodePageToTiles(blob, num, qualityWidth(q));
-        saveCachedTiles(cacheKey,decoded);
       }
       if(reader!==r || r.generation!==gen){
         revokeDecodedTiles(decoded);
@@ -2063,6 +2063,10 @@ function requestPage(r, index){
         return;
       }
       await renderPageTiles(r,index,decoded,gen);
+      // 图片预解码并挂载完成后再写入分片缓存；往回翻到已加载页面时直接复用内存页面，不再解码
+      if(!fromCache && reader===r && r.generation===gen && r.loaded.has(index)){
+        saveCachedTiles(cacheKey,decoded);
+      }
     } catch(e){
       if(reader===r && r.generation===gen) showPageError(r,index,e);
     }
