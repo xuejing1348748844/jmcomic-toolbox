@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230222618">
+<meta name="app-version" content="20261230223445">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -271,17 +271,18 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 
 <script id="jmDecodeWorker" type="text/plain">
 /* JM 图片解码 Worker：复用主线程同一分片算法，使用 OffscreenCanvas 编码 JPEG */
-var tileCanvasPool=[];
+var tileCanvasPool=[], workerSupported=0;
 self.onmessage = async function(ev){
   var d=ev.data||{};
   var id=d.id;
   try {
-    if(typeof OffscreenCanvas==='undefined' || typeof createImageBitmap!=='function'){
-      self.postMessage({id:id, unsupported:true});
-      return;
+    if(!workerSupported){
+      try {
+        var probe=new OffscreenCanvas(1,1);
+        workerSupported=(typeof createImageBitmap==='function' && typeof probe.convertToBlob==='function' && probe.getContext && probe.getContext('2d'))?1:-1;
+      } catch(e){ workerSupported=-1; }
     }
-    var probe=new OffscreenCanvas(1,1);
-    if(typeof probe.convertToBlob!=='function' || !probe.getContext || !probe.getContext('2d')){
+    if(workerSupported<0){
       self.postMessage({id:id, unsupported:true});
       return;
     }
@@ -320,7 +321,7 @@ self.onmessage = async function(ev){
 var APP_VERSION = '2.1.15';
 var TOKEN_SECRET = '185Hcomic3PAPP7R';
 var CONTENT_SECRET = '18comicAPPContent';
-var DATA_SECRET = '185Hcomic3PAPP7R';
+var DATA_SECRET = TOKEN_SECRET;
 var DEFAULT_DOMAINS = ['https://www.cdngwc.net','https://www.cdngwc.club','https://www.cdnutc.cc','https://www.cdnutc.me'];
 var DEFAULT_IMG_HOSTS = ['cdn-msp.jmdanjonproxy.vip','cdn-msp2.jmdanjonproxy.vip','cdn-msp.jmdanjonproxy.xyz','cdn-msp12.jmdanjonproxy.xyz','cdn-msp.jmapiproxy3.cc','cdn-msp2.jmapiproxy3.cc','cdn-msp.jmapiproxy1.cc','cdn-msp.jmapiproxy2.cc'];
 
@@ -406,11 +407,16 @@ function cacheRead(key,maxAge){
 }
 function cacheWrite(key,value){ try { store.set(key,JSON.stringify({t:Date.now(),v:value})); } catch(e){} }
 
-var domains = DEFAULT_DOMAINS.slice();
-(function(){ var s = store.get('jm_domains',''); if(s.trim()){ domains = s.split('\n').map(function(x){return x.trim();}).filter(Boolean); if(!domains.length) domains = DEFAULT_DOMAINS.slice(); } })();
-
-var imgHosts = DEFAULT_IMG_HOSTS.slice();
-(function(){ var s = store.get('jm_img_hosts',''); if(s.trim()){ imgHosts = s.split('\n').map(function(x){return x.trim();}).filter(Boolean); if(!imgHosts.length) imgHosts = DEFAULT_IMG_HOSTS.slice(); } })();
+function readListSetting(key, def){
+  var s = store.get(key,'');
+  if(s.trim()){
+    var a = s.split('\n').map(function(x){return x.trim();}).filter(Boolean);
+    if(a.length) return a;
+  }
+  return def.slice();
+}
+var domains = readListSetting('jm_domains', DEFAULT_DOMAINS);
+var imgHosts = readListSetting('jm_img_hosts', DEFAULT_IMG_HOSTS);
 
 var auth = {
   jwt: store.get('jm_jwt',''), uid: store.get('jm_uid',''), username: store.get('jm_user',''),
@@ -419,19 +425,22 @@ var auth = {
 };
 
 /* ----------------------------- MD5 / AES-256-ECB ----------------------------- */
+var textEncoder=new TextEncoder(), textDecoder=new TextDecoder();
+var MD5_S=new Uint8Array([7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+  5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+  4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+  6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21]);
+var MD5_K=new Uint32Array(64);
+for(var md5i=0;md5i<64;md5i++) MD5_K[md5i]=Math.floor(Math.abs(Math.sin(md5i+1))*4294967296)|0;
+var MD5_M=new Uint32Array(16);
 function md5Bytes(bytes){
-  var S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
-    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
-    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
-    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
-  var K = new Array(64); for(var i=0;i<64;i++) K[i] = Math.floor(Math.abs(Math.sin(i+1))*4294967296)|0;
-  var len = bytes.length;
-  var total = Math.ceil((len+9)/64)*64;
-  var msg = new Uint8Array(total); msg.set(bytes); msg[len] = 0x80;
-  var bitLen = len*8;
+  var len=bytes.length;
+  var total=Math.ceil((len+9)/64)*64;
+  var msg=new Uint8Array(total); msg.set(bytes); msg[len]=0x80;
+  var bitLen=len*8;
   msg[total-8]=bitLen&255; msg[total-7]=(bitLen>>>8)&255; msg[total-6]=(bitLen>>>16)&255; msg[total-5]=(bitLen>>>24)&255;
   var a0=0x67452301|0,b0=0xefcdab89|0,c0=0x98badcfe|0,d0=0x10325476|0;
-  var M = new Uint32Array(16);
+  var M=MD5_M;
   for(var off=0; off<total; off+=64){
     for(var j=0;j<16;j++){ var p=off+j*4; M[j]=msg[p]|(msg[p+1]<<8)|(msg[p+2]<<16)|(msg[p+3]<<24); }
     var a=a0,b=b0,c=c0,d=d0;
@@ -441,9 +450,9 @@ function md5Bytes(bytes){
       else if(n<32){ f=(d&b)|(~d&c); g=(5*n+1)%16; }
       else if(n<48){ f=b^c^d; g=(3*n+5)%16; }
       else { f=c^(b|~d); g=(7*n)%16; }
-      f=(f+a+K[n]+M[g])|0;
+      f=(f+a+MD5_K[n]+M[g])|0;
       a=d; d=c; c=b;
-      var sh=S[n];
+      var sh=MD5_S[n];
       b=(b+((f<<sh)|(f>>>(32-sh))))|0;
     }
     a0=(a0+a)|0; b0=(b0+b)|0; c0=(c0+c)|0; d0=(d0+d)|0;
@@ -451,7 +460,7 @@ function md5Bytes(bytes){
   function hexLE(v){ var s=''; for(var k=0;k<4;k++){ var x=(v>>>(k*8))&255; s+=(x<16?'0':'')+x.toString(16); } return s; }
   return hexLE(a0)+hexLE(b0)+hexLE(c0)+hexLE(d0);
 }
-function md5(str){ return md5Bytes(new TextEncoder().encode(String(str))); }
+function md5(str){ return md5Bytes(textEncoder.encode(String(str))); }
 
 function gm(a,b){ var p=0; for(var i=0;i<8;i++){ if(b&1)p^=a; var hi=a&0x80; a=(a<<1)&255; if(hi)a^=0x1b; b>>=1; } return p; }
 var SBOX = new Uint8Array(256), INV_SBOX = new Uint8Array(256);
@@ -459,6 +468,10 @@ var SBOX = new Uint8Array(256), INV_SBOX = new Uint8Array(256);
   function inv(x){ if(x===0) return 0; var r=1; for(var i=0;i<254;i++) r=gm(r,x); return r; }
   function rot8(x,n){ return ((x<<n)|(x>>>(8-n)))&255; }
   for(var x=0;x<256;x++){ var iv=inv(x); var sv=(iv^rot8(iv,1)^rot8(iv,2)^rot8(iv,3)^rot8(iv,4)^0x63)&255; SBOX[x]=sv; INV_SBOX[sv]=x; }
+})();
+var MUL9=new Uint8Array(256), MUL11=new Uint8Array(256), MUL13=new Uint8Array(256), MUL14=new Uint8Array(256);
+(function(){
+  for(var i=0;i<256;i++){ MUL9[i]=gm(i,9); MUL11[i]=gm(i,11); MUL13[i]=gm(i,13); MUL14[i]=gm(i,14); }
 })();
 function aesExpandKey(key){
   var w = new Uint32Array(60);
@@ -480,42 +493,50 @@ function aesExpandKey(key){
 function addRoundKey(st,w,round){
   for(var c=0;c<4;c++){ var word=w[round*4+c]; st[c*4]^=(word>>>24)&255; st[c*4+1]^=(word>>>16)&255; st[c*4+2]^=(word>>>8)&255; st[c*4+3]^=word&255; }
 }
-function invShiftRows(s){ var t=s.slice(); for(var r=1;r<4;r++){ for(var c=0;c<4;c++){ s[r+4*c]=t[r+4*((c-r+4)%4)]; } } }
+function invShiftRows(s){
+  for(var r=1;r<4;r++){
+    var i=r, a=s[i], b=s[i+4], c=s[i+8], d=s[i+12];
+    if(r===1){ s[i]=d; s[i+4]=a; s[i+8]=b; s[i+12]=c; }
+    else if(r===2){ s[i]=c; s[i+4]=d; s[i+8]=a; s[i+12]=b; }
+    else { s[i]=b; s[i+4]=c; s[i+8]=d; s[i+12]=a; }
+  }
+}
 function invMixColumns(s){
   for(var c=0;c<4;c++){
     var i=c*4,a0=s[i],a1=s[i+1],a2=s[i+2],a3=s[i+3];
-    s[i]=gm(a0,14)^gm(a1,11)^gm(a2,13)^gm(a3,9);
-    s[i+1]=gm(a0,9)^gm(a1,14)^gm(a2,11)^gm(a3,13);
-    s[i+2]=gm(a0,13)^gm(a1,9)^gm(a2,14)^gm(a3,11);
-    s[i+3]=gm(a0,11)^gm(a1,13)^gm(a2,9)^gm(a3,14);
+    s[i]=MUL14[a0]^MUL11[a1]^MUL13[a2]^MUL9[a3];
+    s[i+1]=MUL9[a0]^MUL14[a1]^MUL11[a2]^MUL13[a3];
+    s[i+2]=MUL13[a0]^MUL9[a1]^MUL14[a2]^MUL11[a3];
+    s[i+3]=MUL11[a0]^MUL13[a1]^MUL9[a2]^MUL14[a3];
   }
 }
-function aesDecryptBlock(block,w){
-  var s=block.slice();
+var AES_STATE=new Uint8Array(16);
+function aesDecryptBlock(cipher,off,w){
+  var s=AES_STATE;
+  for(var i=0;i<16;i++) s[i]=cipher[off+i];
   addRoundKey(s,w,14);
   for(var round=13;round>=1;round--){
     invShiftRows(s);
-    for(var i=0;i<16;i++) s[i]=INV_SBOX[s[i]];
+    for(var j=0;j<16;j++) s[j]=INV_SBOX[s[j]];
     addRoundKey(s,w,round);
     invMixColumns(s);
   }
   invShiftRows(s);
-  for(var j=0;j<16;j++) s[j]=INV_SBOX[s[j]];
+  for(var k=0;k<16;k++) s[k]=INV_SBOX[s[k]];
   addRoundKey(s,w,0);
   return s;
 }
 function aesEcbDecrypt(cipher,keyBytes){
   var w=aesExpandKey(keyBytes); var out=new Uint8Array(cipher.length);
-  for(var off=0;off<cipher.length;off+=16) out.set(aesDecryptBlock(cipher.slice(off,off+16),w),off);
+  for(var off=0;off<cipher.length;off+=16) out.set(aesDecryptBlock(cipher,off,w),off);
   var pad=out[out.length-1];
   if(pad>=1&&pad<=16){ var ok=true; for(var i=out.length-pad;i<out.length;i++) if(out[i]!==pad){ok=false;break;} if(ok) return out.slice(0,out.length-pad); }
   return out;
 }
 function b64ToBytes(b64){ var bin=atob(b64); var out=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i); return out; }
 function decodeResp(data, ts, secret){
-  var keyBytes = new TextEncoder().encode(md5(''+ts+secret));
-  var plain = aesEcbDecrypt(b64ToBytes(data), keyBytes);
-  return new TextDecoder().decode(plain);
+  var plain=aesEcbDecrypt(b64ToBytes(data), textEncoder.encode(md5(''+ts+secret)));
+  return textDecoder.decode(plain);
 }
 
 /* ----------------------------- 通用工具 ----------------------------- */
@@ -974,7 +995,7 @@ var api = {
         var ms=txt.match(/var\s+scramble_id\s*=\s*(\d+)/); if(ms){ sid=ms[1]; okMeta=true; }
         var ma=txt.match(/var\s+aid\s*=\s*(\d+)/); if(ma){ aid=ma[1]; if(ms) okMeta=true; }
       }
-    } catch(e){}
+    } catch(e){ clearTimeout(timer); }
     return { scrambleId:sid, aid:aid, ok:okMeta };
   },
   toggleFavorite: async function(aid){ var d=await apiPostObj('/favorite',{aid:String(aid)}); return String(d.type||''); },
@@ -1875,17 +1896,27 @@ window.readerSetTheme=function(t){
 /* ----------------------------- 阅读器（纯原生滚动 + 分片加载） ----------------------------- */
 var reader=null;
 var readerResizeTimer=null;
-function syncReaderViewport(){
+var readerViewportRaf=0;
+function applyReaderViewport(){
   var vv=window.visualViewport;
   var h=vv?vv.height:window.innerHeight;
   if(h>0) document.documentElement.style.setProperty('--app-height', Math.round(h)+'px');
 }
-window.addEventListener('resize', syncReaderViewport);
-window.addEventListener('orientationchange', function(){ setTimeout(syncReaderViewport, 250); });
-if(window.visualViewport){
-  window.visualViewport.addEventListener('resize', syncReaderViewport);
+function syncReaderViewport(immediate){
+  if(immediate){
+    if(readerViewportRaf){ cancelAnimationFrame(readerViewportRaf); readerViewportRaf=0; }
+    applyReaderViewport();
+    return;
+  }
+  if(readerViewportRaf) return;
+  readerViewportRaf=requestAnimationFrame(function(){ readerViewportRaf=0; applyReaderViewport(); });
 }
-syncReaderViewport();
+window.addEventListener('resize', function(){ syncReaderViewport(); });
+window.addEventListener('orientationchange', function(){ setTimeout(function(){ syncReaderViewport(true); }, 250); });
+if(window.visualViewport){
+  window.visualViewport.addEventListener('resize', function(){ syncReaderViewport(); });
+}
+syncReaderViewport(true);
 
 function calcScrambleNum(scrambleId, hashAid, filename){
   var sid=parseInt(String(scrambleId||'').trim(),10); if(!isFinite(sid)) sid=220980;
@@ -2301,7 +2332,7 @@ function buildReaderShell(r){
     var btn=e.target.closest ? e.target.closest('.page-error-btn') : null;
     if(btn && reader===r){ var idx=parseInt(btn.getAttribute('data-error-index'),10); if(isFinite(idx)) requestPage(r,idx); }
   });
-  syncReaderViewport();
+  syncReaderViewport(true);
 }
 function showReaderOverlay(text, showRetry){
   if(!reader || !reader.overlay) return;
@@ -2419,7 +2450,7 @@ function updateReaderProgress(r){
 }
 function renderReaderSlots(r){
   r.slots=[]; r.pagesEl.innerHTML=''; r.loaded=new Map(); r.pending=new Set();
-  r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0; r.pageActiveSet=new Set();
+  r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0;
   applyReaderRootClasses(r);
   var paged=r.mode!=='WEBTOON';
   var w=r.pagesEl.clientWidth||window.innerWidth||360;
@@ -2488,7 +2519,6 @@ async function openChapter(r, idx, startPage, initial){
     r.scrambleId=meta&&meta.scrambleId?String(meta.scrambleId):'220980';
     r.decodeAid=meta&&meta.aid?String(meta.aid):String(ch.id);
     r.pageIdx=Math.max(0,Math.min(imgs.length-1,startPage||0));
-    r.loadingChapter=false;
     r.failedChapterIdx=null; r.failedStartPage=0;
     renderReaderSlots(r);
     updateReaderChrome(r);
@@ -2538,11 +2568,11 @@ function setReaderPage(r, idx, requestAfter){
   if(!r || !r.images || !r.images.length) return;
   idx=Math.max(0, Math.min(r.images.length-1, idx));
   if(idx===r.pageIdx){
-    updateReaderChrome(r);
+    updateReaderProgress(r);
   } else {
     r.pageIdx=idx;
     scrollToPage(r, idx, false);
-    updateReaderChrome(r);
+    updateReaderProgress(r);
     saveProgress(r.aid, r.chapterIdx, idx);
   }
   if(requestAfter) requestPage(r, idx);
@@ -2584,7 +2614,7 @@ function updateVisiblePage(r){
   }
   if(best!==r.pageIdx && best>=0 && best<r.images.length){
     r.pageIdx=best;
-    updateReaderChrome(r);
+    updateReaderProgress(r);
     saveProgress(r.aid,r.chapterIdx,r.pageIdx);
   }
 }
@@ -2672,20 +2702,25 @@ var PAGE_LOAD_CONCURRENCY=3;
 function ensurePageQueue(r){
   if(!r) return;
   if(!r.pageQueue || r.pageQueueGen!==r.generation){
-    r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0; r.pageActiveSet=new Set();
+    r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0;
   }
 }
 function requestAllPages(r){
   if(!r || !r.images || !r.images.length) return;
-  // 进入章节后自动把本章全部页面加入队列，先排当前页及前后相邻页，再依次加载其余页面
+  // 进入章节后自动把本章全部页面加入队列：当前页及前后相邻页优先，其余按顺序排队
+  ensurePageQueue(r);
+  var n=r.images.length, seen={}, k;
   var order=[r.pageIdx, r.pageIdx+1, r.pageIdx-1];
-  for(var i=0;i<r.images.length;i++) order.push(i);
-  var seen={};
-  for(var k=0;k<order.length;k++){
+  for(k=0;k<order.length;k++){
     var idx=order[k];
-    if(idx<0 || idx>=r.images.length || seen[idx]) continue;
-    seen[idx]=1; requestPage(r,idx);
+    if(idx<0 || idx>=n || seen[idx] || r.loaded.has(idx) || r.pending.has(idx)) continue;
+    seen[idx]=1; r.pending.add(idx); r.pageQueue.push(idx);
   }
+  for(k=0;k<n;k++){
+    if(seen[k] || r.loaded.has(k) || r.pending.has(k)) continue;
+    seen[k]=1; r.pending.add(k); r.pageQueue.push(k);
+  }
+  pumpPageQueue(r);
 }
 function pumpPageQueue(r){
   if(!r || reader!==r || r.loadingChapter) return;
@@ -2695,11 +2730,9 @@ function pumpPageQueue(r){
     if(index<0 || index>=r.images.length || r.loaded.has(index) || !r.pending.has(index)) continue;
     var gen=r.generation;
     r.pageActive++;
-    r.pageActiveSet.add(index);
     loadPageForReader(r,index,gen).catch(function(){}).then(function(){
       if(reader!==r || r.pageQueueGen!==gen) return;
       r.pageActive=Math.max(0,r.pageActive-1);
-      r.pageActiveSet.delete(index);
       pumpPageQueue(r);
     });
   }
