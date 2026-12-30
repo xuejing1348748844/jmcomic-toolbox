@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231011149">
+<meta name="app-version" content="20261231011808">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -2556,7 +2556,7 @@ function recycleLoadedPages(r){
   }
   r.loaded.forEach(function(info,idx){
     if(idx>=lo && idx<=hi) return;
-    // 视口内的页永远不卸载（页码在滑动中可能滞后一帧），其余超出 ±10 页的立即回收
+    // 视口内的页永远不卸载（页码在滑动中可能滞后一帧），其余超出 ±5 页的立即回收
     if(inViewport(idx)){ holdYoung=true; return; }
     remove.push(idx);
   });
@@ -2919,8 +2919,8 @@ function pumpDecodeSlots(){
 }
 var PAGE_LOAD_CONCURRENCY=5;
 var PAGE_LOAD_CONCURRENCY_FAST=9;
-var READER_WINDOW_BACK=10, READER_WINDOW_AHEAD=10; /* 加载窗口：当前页前后各 10 页 */
-var READER_KEEP_BACK=10, READER_KEEP_AHEAD=10; /* 常驻窗口：离开这 ±10 页立即回收 */
+var READER_WINDOW_BACK=5, READER_WINDOW_AHEAD=5; /* 加载窗口：当前页前后各 5 页 */
+var READER_KEEP_BACK=5, READER_KEEP_AHEAD=5; /* 常驻窗口：离开这 ±5 页立即回收 */
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
@@ -2935,7 +2935,7 @@ function ensureReaderWindow(r){
   if(!r || !r.images || !r.images.length || r.loadingChapter) return;
   ensurePageQueue(r);
   var n=r.images.length;
-  // 加载窗口固定为当前页前后各 10 页（不再随速度变化），预读两侧对称
+  // 加载窗口固定为当前页前后各 5 页（不再随速度变化），预读两侧对称
   var lo=Math.max(0, r.pageIdx-READER_WINDOW_BACK), hi=Math.min(n-1, r.pageIdx+READER_WINDOW_AHEAD);
   // 滑出窗口仍在排队的页面直接取消排队，等以后滑回来再按需加载，避免后台把整本漫画下载完
   if(r.pageQueue.length){
