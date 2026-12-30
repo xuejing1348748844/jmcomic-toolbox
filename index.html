@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261230222145">
+<meta name="app-version" content="20261230222618">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -31,7 +31,6 @@
   --accent-soft:rgba(217,79,130,.12); --accent-soft2:rgba(217,79,130,.22); --accent-soft3:rgba(217,79,130,.08);
   --sheet-mask:rgba(80,30,50,.38);
   --reader-overlay:rgba(255,245,248,.94);
-  --tag-line:#F3D2DE;
   --status-ok:#2E9E6B;
 }
 :root[data-theme="dark"]{
@@ -49,7 +48,6 @@
   --accent-soft:rgba(76,201,240,.12); --accent-soft2:rgba(76,201,240,.22); --accent-soft3:rgba(76,201,240,.08);
   --sheet-mask:rgba(3,12,22,.58);
   --reader-overlay:rgba(7,21,33,.94);
-  --tag-line:#153550;
   --status-ok:#5BD69A;
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
@@ -545,12 +543,6 @@ function fmtDate(ts){
   if(isNaN(d.getTime())) return String(ts);
   function p(x){ return (x<10?'0':'')+x; }
   return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
-}
-function parseJmId(input){
-  var s=String(input||'').trim();
-  var m = s.match(/(?:id=|album\/|photo\/|\/\d+\/?|^)(\d{4,})/);
-  if(m) return m[1];
-  return s.replace(/[^0-9]/g,'');
 }
 function toast(msg){
   if(!msg) return;
@@ -1182,9 +1174,6 @@ document.addEventListener('click', function(e){
   }
 });
 
-/* ----------------------------- 全局弹窗动作 ----------------------------- */
-window.closeModal=closeModal;
-
 /* ----------------------------- 登录流程 ----------------------------- */
 function requireLogin(fn){
   if(auth.jwt){ fn(); return; }
@@ -1440,7 +1429,7 @@ window.doDailyCheck=function(){
 };
 
 /* ----------------------------- 搜索 ----------------------------- */
-var searchState={q:'',tag:0};
+var searchState={q:''};
 var searchBusy=false;
 function renderSearch(seq){
   setShell('搜索本子');
@@ -1458,7 +1447,7 @@ window.doSearchByTag=async function(tag){
   var inp=$('searchInput'); if(!inp) return;
   var q=inp.value.trim(); if(!q){ toast('请输入关键词或本子 ID'); return; }
   tag=parseInt(tag,10)||0;
-  searchState.q=q; searchState.tag=tag;
+  searchState.q=q;
   if(tag===1){
     var idm=q.match(/^(?:JM)?(\d+)$/i);
     if(idm){ nav('/detail',{id:idm[1]}); return; }
