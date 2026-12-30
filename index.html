@@ -801,7 +801,6 @@ function renderHome(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
   $view.innerHTML=''
     +'<div class="section-title">📖 发现与阅读</div>'
-    +'<button class="tool-btn" onclick="doPromptId()">输入 ID / 链接查看本子</button>'
     +'<button class="tool-btn" onclick="navToSearch()">搜索本子</button>'
     +'<button class="tool-btn" onclick="openLatest()">最新更新</button>'
     +'<button class="tool-btn" onclick="openRandom()">随机推荐</button>'
@@ -811,8 +810,6 @@ function renderHome(seq){
     +'<div class="section-title">👤 我的账号</div>'
     +'<button class="tool-btn" onclick="doFavorites()">我的收藏</button>'
     +'<button class="tool-btn" onclick="doFolders()">收藏夹管理</button>'
-    +'<button class="tool-btn" onclick="doFavTags()">收藏标签</button>'
-    +'<button class="tool-btn" onclick="doTracking()">追更列表</button>'
     +'<button class="tool-btn" onclick="doHistory()">观看历史</button>'
     +'<button class="tool-btn" onclick="doProfile()">账号信息</button>'
     +'<button class="tool-btn" onclick="doDailyCheck()">每日签到</button>'
@@ -860,20 +857,24 @@ window.doDailyCheck=function(){
 /* ----------------------------- 搜索 ----------------------------- */
 function renderSearch(seq){
   setShell('搜索本子');
-  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="关键词（作者搜索可看该作者作品）"></div>'
+  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID 或关键词（作者搜索可看该作者作品）"></div>'
     +'<button class="tool-btn" onclick="doSearchByTag(0)">综合搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(1)">按作品搜索</button>'
+    +'<button class="tool-btn" onclick="doSearchByTag(1)">按ID/作品名搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(2)">按作者搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(3)">按标签搜索</button>'
     +'<button class="tool-btn" onclick="doSearchByTag(4)">按角色搜索</button>'
     +'<button class="tool-btn yellow" onclick="goBack()">返回</button>';
   bindEnter('searchInput', function(){ doSearchByTag(0); });
 }
-var searchLabels=['综合搜索','按作品搜索','按作者搜索','按标签搜索','按角色搜索'];
+var searchLabels=['综合搜索','按ID/作品名搜索','按作者搜索','按标签搜索','按角色搜索'];
 window.doSearchByTag=async function(tag){
   var inp=$('searchInput'); if(!inp) return;
-  var q=inp.value.trim(); if(!q){ toast('请输入关键词'); return; }
+  var q=inp.value.trim(); if(!q){ toast('请输入关键词或本子 ID'); return; }
   tag=parseInt(tag,10)||0;
+  if(tag===1){
+    var idm=q.match(/^(?:JM)?(\d+)$/i);
+    if(idm){ nav('/detail',{id:idm[1]}); return; }
+  }
   toast('正在搜索');
   try {
     var d=await api.search(q,tag,1,'mr','all');
