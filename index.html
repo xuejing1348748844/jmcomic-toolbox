@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231001204">
+<meta name="app-version" content="20261231002850">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -171,6 +171,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 @keyframes ny-page-wait{to{transform:translateX(100%);}}
 .page-placeholder.page-error::before,.page-placeholder.page-unloaded::before{display:none;}
 .page-placeholder.page-error,.page-placeholder.page-unloaded{animation:none;}
+/* 滑动中临时盖在已加载页上的静态遮罩：不接收点击，也不做任何动画 */
+.page-placeholder.page-hold{animation:none;pointer-events:none;}
 /* 条漫里占位用接近纸张的浅色，快速滑动经过未加载页时不会与白色图片形成黑白条纹闪烁 */
 .reader-root.mode-webtoon .page-slot .page-placeholder:not(.page-error){background:#f3f1ee;color:#9a938c;}
 .reader-root.mode-webtoon .page-slot .page-placeholder.page-error{background:var(--card);}
@@ -2546,8 +2548,19 @@ function recycleLoadedPages(r){
   var protectLo=lo-2, protectHi=hi+2;
   var remove=[], holdYoung=false;
   var now=Date.now();
+  // 滚动中只在常驻页数超过上限时才回收，避免快速上滑时“加载→回收→再加载”的反复闪烁
+  if(r.scrolling && r.loaded.size<=RECYCLE_SCROLL_CAP) return;
+  // 视口内（含上下各留一点）的页绝不卸载：页面页码在快速滑动时可能滞后一帧，靠几何兜底避免把正在看的页清掉
+  var vpTop=r.scrollEl?r.scrollEl.scrollTop:0, vpBot=vpTop+(r.scrollEl?r.scrollEl.clientHeight:0)+80;
+  function inViewport(idx){
+    var s=r.slots && r.slots[idx];
+    if(!s) return false;
+    var t=s.offsetTop, b=t+s.offsetHeight;
+    return b>vpTop-80 && t<vpBot;
+  }
   r.loaded.forEach(function(info,idx){
     if(idx>=lo && idx<=hi) return;
+    if(inViewport(idx)){ holdYoung=true; return; }
     // 只有紧贴窗口边缘 2 页内、刚加载不足 1.2 秒的页才暂缓回收，避免来回小幅滑动时“卸载→占位→重新加载”的闪烁；
     // 离得远的页即使刚加载也立即回收，保证内存不会因为暂缓而涨
     if(idx>=protectLo && idx<=protectHi && info && info.at && now-info.at<RECYCLE_MIN_AGE){ holdYoung=true; return; }
@@ -2565,6 +2578,7 @@ function recycleLoadedPages(r){
 /* 内存回收节流：滑动过程中不逐页删除 DOM，攒到 450ms 的间隙批量回收，兼顾内存与顺滑 */
 var RECYCLE_DELAY=450;
 var RECYCLE_MIN_AGE=1200;
+var RECYCLE_SCROLL_CAP=14;
 function scheduleRecycle(r){
   if(!r || r.recycleTimer) return;
   r.recycleTimer=setTimeout(function(){
@@ -2789,6 +2803,7 @@ function updateVisiblePage(r){
     var probe=r.scrollEl.scrollTop + (r.scrollEl.clientHeight||window.innerHeight||600)*0.45;
     best=findWebtoonPage(r, probe);
   }
+  if(r.holdsActive && (r.scrollSpeed||0)<=READER_HOLD_SPEED){ r.holdsActive=0; releasePageHolds(r); }
   if(best!==r.pageIdx && best>=0 && best<r.images.length){
     r.pageIdx=best;
     updateReaderProgress(r);
@@ -2817,6 +2832,14 @@ function maybeAutoHideReaderControls(r, target){
 }
 function onReaderScroll(){
   var r=reader; if(!r || !r.scrollEl) return;
+  // 记录滑动速度（px/s，做平滑），用于快速滑动时自适应加大预读窗口与取图并发
+  var nowTs=Date.now(), topNow=Number(r.scrollEl.scrollTop)||0;
+  if(r.speedTs && nowTs>r.speedTs){
+    var inst=Math.abs(topNow-(r.speedTop||0))/(nowTs-r.speedTs)*1000;
+    r.scrollSpeed=(r.scrollSpeed||0)*0.55+inst*0.45;
+    if(inst>4000) r.scrollSpeed=inst;
+  }
+  r.speedTs=nowTs; r.speedTop=topNow;
   maybeAutoHideReaderControls(r, r.scrollEl);
   if(r.loadingChapter) return;
   r.scrolling=true;
@@ -2832,8 +2855,16 @@ function onReaderScroll(){
     onReaderIdle(r);
   }, 180);
 }
+var READER_HOLD_SPEED=1600; /* 只有滑动速度超过该值（快速上滑/甩动）才延迟揭开页面，正常阅读速度不受影响 */
+function releasePageHolds(r){
+  if(!r || !r.pagesEl) return;
+  var holds=r.pagesEl.querySelectorAll('.page-hold');
+  for(var i=0;i<holds.length;i++){ try{ holds[i].remove(); }catch(e){} }
+}
 function onReaderIdle(r){
   if(reader!==r || r.loadingChapter || r.scrolling) return;
+  r.scrollSpeed=0; r.speedTs=0;
+  releasePageHolds(r);
   if(!r.images.length) return;
   updateVisiblePage(r);
   ensureReaderWindow(r);
@@ -2894,6 +2925,7 @@ function pumpDecodeSlots(){
   if(decodeLazyQueue.length) scheduleLazyDecode(DECODE_LAZY_DELAY*2);
 }
 var PAGE_LOAD_CONCURRENCY=5;
+var PAGE_LOAD_CONCURRENCY_FAST=9;
 var READER_WINDOW_BACK=1, READER_WINDOW_AHEAD=4;
 var READER_KEEP_BACK=3, READER_KEEP_AHEAD=7;
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
@@ -2910,7 +2942,13 @@ function ensureReaderWindow(r){
   if(!r || !r.images || !r.images.length || r.loadingChapter) return;
   ensurePageQueue(r);
   var n=r.images.length;
-  var lo=Math.max(0, r.pageIdx-READER_WINDOW_BACK), hi=Math.min(n-1, r.pageIdx+READER_WINDOW_AHEAD);
+  // 快速上滑时提前更多页，减少页面“迟到才出现”的闪动；停下后自动回到常规窗口
+  var ahead=READER_WINDOW_AHEAD;
+  if(r.scrolling && (r.scrollSpeed||0)>2600) ahead=Math.min(n-1, READER_WINDOW_AHEAD+4);
+  else if(r.scrolling && (r.scrollSpeed||0)>1200) ahead=Math.min(n-1, READER_WINDOW_AHEAD+2);
+  var back=READER_WINDOW_BACK;
+  if(r.scrolling && (r.scrollSpeed||0)>2600) back=0;
+  var lo=Math.max(0, r.pageIdx-back), hi=Math.min(n-1, r.pageIdx+ahead);
   // 滑出窗口仍在排队的页面直接取消排队，等以后滑回来再按需加载，避免后台把整本漫画下载完
   if(r.pageQueue.length){
     var kept=[];
@@ -2937,7 +2975,10 @@ function pumpPageQueue(r){
   // 页面切到后台时暂停启动新的下载，回到前台再由 ensureReaderWindow 恢复
   if(document.visibilityState==='hidden') return;
   ensurePageQueue(r);
-  while(r.pageActive<PAGE_LOAD_CONCURRENCY && r.pageQueue.length){
+  var limit=PAGE_LOAD_CONCURRENCY;
+  // 快速滑动时临时放开并发，让预读追得上手指；静止后回到常规并发，避免长时间占用过多连接
+  if(r.scrolling && (r.scrollSpeed||0)>1200) limit=PAGE_LOAD_CONCURRENCY_FAST;
+  while(r.pageActive<limit && r.pageQueue.length){
     var index=r.pageQueue.shift();
     if(index<0 || index>=r.images.length || r.loaded.has(index) || !r.pending.has(index)) continue;
     var gen=r.generation;
@@ -3027,7 +3068,7 @@ async function renderPageTiles(r,index,decoded,gen){
     var t=decoded.tiles[k];
     var img=new Image();
     img.className='page-tile'; img.alt='第 '+(index+1)+' 页'; img.draggable=false;
-    img.loading='eager'; img.decoding='sync';
+    img.loading='eager'; img.decoding='async';
     img.src=t.url;
     imgs.push(img);
   }
@@ -3058,6 +3099,18 @@ async function renderPageTiles(r,index,decoded,gen){
     slot.appendChild(nextWrap);
   }
   r.loaded.set(index,{urls:decoded.tiles.map(function(t){return t.url;}), width:decoded.width, height:decoded.height, at:Date.now()});
+  // 滑动中先盖一层静态浅色遮罩，等手指停下（onReaderIdle）再一起揭开：快速上滑时就不会出现页面“突然冒出”的闪动
+  // 只有挂载时这块页面已经落在视口里（说明是“迟到才出现”），才先盖遮罩；在视口下方就位的页面照常立刻显示，正常阅读不受影响
+  if(!paged && r.scrolling && (r.scrollSpeed||0)>READER_HOLD_SPEED){
+    var stNow=slot.offsetTop, shNow=slot.offsetHeight;
+    var vTop=r.scrollEl.scrollTop, vH=r.scrollEl.clientHeight||window.innerHeight||600;
+    if(shNow>0 && stNow<vTop+vH && stNow+shNow>vTop){
+    r.holdsActive=1;
+    var hold=document.createElement('div');
+    hold.className='page-placeholder page-unloaded page-hold';
+    slot.appendChild(hold);
+    }
+  }
   if(!paged){
     r.slotGeomDirty=true;
     requestAnimationFrame(function(){
