@@ -322,6 +322,16 @@ var store = {
   set: function(k, v){ try { localStorage.setItem(k, String(v)); } catch(e){} },
   remove: function(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
+// 网页版默认改为单页显示（一次性迁移，之后仍可在阅读设置中自行切换其他模式）
+(function(){
+  try {
+    if(store.get('jm_reader_single_page_v1','')!=='1'){
+      store.set('jm_reader_single_page_v1','1');
+      store.set('jm_reader_mode','PAGED');
+      store.set('jm_reader_fit','HEIGHT');
+    }
+  } catch(e){}
+})();
 
 /* 本地持久缓存：IndexedDB 存原图与已处理分片，localStorage 存详情/章节元数据，继续阅读无需重新联网和解码 */
 var PAGE_CACHE_VER='v3';
@@ -1670,7 +1680,7 @@ async function renderReader(seq, p){
     var r={
       aid:aid, album:album, chapters:chapters, chapterIdx:startCh, photoId:'', images:[], scrambleId:'220980', decodeAid:'',
       pageIdx:startPg, quality:normQuality(store.get('jm_quality','medium')), generation:0, loadingChapter:true,
-      mode:normReaderMode(store.get('jm_reader_mode','WEBTOON')), fit:normReaderFit(store.get('jm_reader_fit','WIDTH')),
+      mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), queue:Promise.resolve(true), scrolling:false,
       slots:[], scrollTimer:null, prefetchTimer:null, resizeTimer:null, rafPending:false, scrollEl:null, pagesEl:null, overlay:null, root:null
@@ -1685,8 +1695,8 @@ async function renderReader(seq, p){
     $view.innerHTML='<div class="error-box"><div class="title">打开阅读失败</div>'+esc(e.message||e)+'<button class="tool-btn" onclick="renderRoute()">重试</button><button class="tool-btn yellow" onclick="goBack()">返回</button></div>';
   }
 }
-function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='PAGED'||m==='PAGED_RTL')?m:'WEBTOON'; }
-function normReaderFit(f){ f=String(f||'').toUpperCase(); return f==='HEIGHT'?'HEIGHT':'WIDTH'; }
+function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='WEBTOON'||m==='PAGED'||m==='PAGED_RTL')?m:'PAGED'; }
+function normReaderFit(f){ f=String(f||'').toUpperCase(); return f==='WIDTH'?'WIDTH':'HEIGHT'; }
 function clampReaderWidth(w){ w=parseFloat(w); if(!isFinite(w)) w=100; return Math.max(50,Math.min(100,Math.round(w))); }
 var READER_ICONS={
   back:'<svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
@@ -1763,9 +1773,9 @@ window.openReaderSettings=function(){
   function seg(cur,val,label,fn){ return '<button type="button" class="'+(cur===val?'on':'')+'" onclick="'+fn+'">'+label+'</button>'; }
   var h='<div class="ny-sheet-head"><span>阅读设置</span><button class="ny-sheet-close" onclick="closeReaderSheet()" aria-label="关闭">×</button></div>';
   h+='<div class="ny-field"><div class="ny-field-label"><span>阅读模式</span></div><div class="ny-seg">'
-    +seg(r.mode,'WEBTOON','条漫','readerSetMode(\'WEBTOON\')')
-    +seg(r.mode,'PAGED','翻页','readerSetMode(\'PAGED\')')
+    +seg(r.mode,'PAGED','单页','readerSetMode(\'PAGED\')')
     +seg(r.mode,'PAGED_RTL','日漫','readerSetMode(\'PAGED_RTL\')')
+    +seg(r.mode,'WEBTOON','条漫','readerSetMode(\'WEBTOON\')')
     +'</div></div>';
   h+='<div class="ny-field"><div class="ny-field-label"><span>画质</span></div><div class="ny-seg">'
     +seg(r.quality,'low','低画质','readerSetQuality(\'low\')')
