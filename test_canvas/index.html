@@ -153,23 +153,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-scroll{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;overflow-anchor:none;background:var(--bg);z-index:1;touch-action:pan-x pan-y;}
 .reader-pages{width:var(--reader-width,100%);max-width:100%;margin:0 auto;padding-bottom:calc(98px + env(safe-area-inset-bottom));}
 .page-slot{position:relative;width:100%;margin:0;background:var(--bg);overflow:hidden;}
-.page-slot + .page-slot{margin-top:-1px;}
-.page-slot.loaded{background:#fff;}
-.page-slot .page-stack{display:block;width:100%;}
-.page-slot .page-tile{display:block;width:100%;height:auto;border:0;margin:0;padding:0;background:#fff;}
-.page-slot .page-tile + .page-tile{margin-top:-1px;}
-.page-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--ny-faint);font-size:13px;background:var(--card);padding:12px;text-align:center;overflow:hidden;}
-/* 滑动中临时盖在已加载页上的静态遮罩：不接收点击，也不做任何动画 */
-.page-placeholder.page-hold{pointer-events:none;}
-/* 有模糊预览时，遮罩直接铺上预览图，避免“已就位却显示一块白底” */
-.page-placeholder.page-hold.has-preview{background:#f3f1ee center/cover no-repeat;filter:blur(5px);transform:scale(1.03);}
-/* 被回收的页面留一张极小的模糊预览：往回翻时先看到“模糊的上一页”，真图就位后替换，全程不见白 */
-.page-slot .page-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;filter:blur(9px) saturate(.96);transform:scale(1.02);pointer-events:none;background:#f3f1ee;}
-/* 条漫里占位用接近纸张的浅色，快速滑动经过未加载页时不会与白色图片形成黑白条纹闪烁 */
-.reader-root.mode-webtoon .page-slot .page-placeholder:not(.page-error){background:#f3f1ee;color:#9a938c;}
-.reader-root.mode-webtoon .page-slot .page-placeholder.page-error{background:var(--card);}
-.page-error-sub{font-size:12px;color:var(--ny-muted);max-width:86%;word-break:break-word;}
-.mini-btn{margin-top:4px;padding:8px 16px;border-radius:8px;border:1px solid var(--ny-line);background:var(--ny-canvas);color:var(--ny-accent);font-size:14px;font-weight:600;}
 
 /* floating Nyora chrome */
 .reader-bar{position:absolute;z-index:20;display:flex;align-items:center;gap:12px;touch-action:pan-x pan-y;}
@@ -197,11 +180,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-progress{position:absolute;top:0;left:0;height:3px;width:0;border-radius:0 999px 999px 0;background:var(--ny-accent);z-index:22;pointer-events:none;}
 .reader-root.controls-hidden .reader-bar,.reader-root.controls-hidden .reader-progress{opacity:0;visibility:hidden;pointer-events:none;}
 .reader-next-wrap{width:100%;display:flex;justify-content:center;padding:14px 14px 0;}
-.reader-next-wrap.in-page{padding:14px 14px calc(40px + env(safe-area-inset-bottom));}
 .reader-next-btn{width:100%;max-width:360px;min-height:72px;margin:0;font-size:21px;font-weight:700;border-radius:12px;}
-/* 单页适应高度模式：最后一页可纵向滚动到最底部显示“下一话”按钮 */
-.reader-root.mode-paged.fit-height .page-slot.has-next{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;}
-.reader-root.mode-paged.fit-height .page-slot.has-next .page-stack{margin:0 auto;flex:0 0 auto;}
 
 /* Paged / Paged RTL: full-viewport scroll-snap track, like Nyora Web */
 .reader-root.mode-paged .reader-scroll{overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;}
@@ -209,12 +188,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-root.mode-paged .reader-pages{display:flex;height:100%;width:100%;max-width:none;margin:0;padding:0;}
 .reader-root.mode-paged .page-slot{flex:0 0 100%;width:100%;height:100%;margin:0;scroll-snap-align:center;scroll-snap-stop:always;background:var(--bg);}
 .reader-root.mode-paged .page-slot + .page-slot{margin-top:0;}
-.reader-root.mode-paged .page-slot.loaded{background:transparent;}
-.reader-root.mode-paged.fit-width .page-slot{display:block;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;}
-.reader-root.mode-paged.fit-width .page-slot .page-stack{display:block;width:100%;height:auto;margin:0 auto;}
-.reader-root.mode-paged.fit-height .page-slot{display:flex;align-items:center;justify-content:center;overflow:hidden;}
-.reader-root.mode-paged.fit-height .page-slot .page-stack{display:block;width:100%;height:auto;margin:auto;}
-.reader-root.mode-paged .page-slot .page-stack{transform-origin:50% 50%;-webkit-backface-visibility:hidden;backface-visibility:hidden;}
 
 /* Settings / chapter sheet */
 .ny-sheet-mask{position:absolute;inset:0;z-index:40;display:flex;align-items:flex-end;justify-content:center;background:var(--sheet-mask);opacity:0;visibility:hidden;}
@@ -303,6 +276,12 @@ self.onmessage = async function(ev){
     }
     if(workerSupported<0){
       self.postMessage({id:id, unsupported:true});
+      return;
+    }
+    if(d.decodeOnly){
+      var bits=[];
+      for(var bi=0; bi<d.blobs.length; bi++){ bits.push(await createImageBitmap(d.blobs[bi])); }
+      self.postMessage({id:id, ok:true, bitmaps:bits}, bits);
       return;
     }
     var src=await createImageBitmap(d.blob);
@@ -1991,6 +1970,7 @@ function doGuestEnter(){ gateShowForm=false; nav('/home'); }
 /* ----------------------------- 路由渲染 ----------------------------- */
 function cleanupReader(){
   if(memHudTimer){ clearInterval(memHudTimer); memHudTimer=0; }
+  memFpsStop();
   if(!reader) return;
   flushReaderProgress();
   try {
@@ -2817,8 +2797,8 @@ async function decodePageToTiles(blob, num, targetWidth){
       var res=await decodeInWorker(blob, num, targetWidth);
       if(res && res.ok && res.tiles && res.tiles.length){
         return { width:res.width, height:res.height, previewUrl:res.preview?URL.createObjectURL(res.preview):'', previewBlob:res.preview||null,
-          tiles:res.tiles.map(function(t){
-            return {blob:t.blob, width:t.width, height:t.height};
+          tiles:res.tiles.map(function(t,ti){
+            return {blob:t.blob, bitmap:(res.bitmaps&&res.bitmaps[ti])||null, width:t.width, height:t.height};
           }) };
       }
     } catch(e){
@@ -2890,7 +2870,6 @@ async function decodePageToTilesMain(blob, num, targetWidth){
 function normReaderMode(m){ m=String(m||'').toUpperCase(); return (m==='WEBTOON'||m==='PAGED')?m:'PAGED'; }
 function normReaderFit(f){ f=String(f||'').toUpperCase(); return f==='WIDTH'?'WIDTH':'HEIGHT'; }
 function clampReaderWidth(w){ w=parseFloat(w); if(!isFinite(w)) w=100; return Math.max(50,Math.min(100,Math.round(w))); }
-function canvasModeLabel(r){ return r.mode==='WEBTOON'?'条漫':'单页'; }
 function canvasFont(size,weight){ return (weight?(weight+' '):'')+size+'px -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif'; }
 
 /* 主题色：从阅读器根节点读取 CSS 变量，切换主题时清空缓存重读 */
@@ -2931,6 +2910,40 @@ function canvasDecodeTileByImg(blob){
   });
 }
 
+/* 缓存命中路径：把分片 Blob 交给解码 Worker 解码成 ImageBitmap 并 transfer 回主线程，避免主线程解码造成掉帧 */
+function decodeTileBlobsInWorker(blobs){
+  return new Promise(function(resolve,reject){
+    var w=getDecodeWorker();
+    if(!w){ reject(new Error('worker error')); return; }
+    var id=++decodeWorkerSeq;
+    var waiter={resolve:resolve,reject:reject,timer:null};
+    waiter.timer=setTimeout(function(){
+      if(decodeWaiters[id]){ delete decodeWaiters[id]; failDecodeWorker(new Error('worker timeout')); }
+    },15000);
+    decodeWaiters[id]=waiter;
+    try{ w.postMessage({id:id, decodeOnly:true, blobs:blobs}); }
+    catch(e){ delete decodeWaiters[id]; clearTimeout(waiter.timer); reject(e); }
+  }).then(function(d){
+    if(!d || !d.ok || !d.bitmaps || d.bitmaps.length!==blobs.length) throw new Error('tile decode fail');
+    return d.bitmaps;
+  });
+}
+function canvasDecodeTiles(blobs){
+  if(!blobs || !blobs.length) return Promise.resolve([]);
+  if(typeof Worker!=='undefined' && typeof createImageBitmap==='function'){
+    return decodeTileBlobsInWorker(blobs).catch(function(){
+      return Promise.all(blobs.map(function(b){ return canvasDecodeTile(b); }));
+    });
+  }
+  return Promise.all(blobs.map(function(b){ return canvasDecodeTile(b); }));
+}
+function closeBitmapList(list){
+  if(!list) return;
+  for(var i=0;i<list.length;i++){
+    var b=list[i];
+    if(b && b.close){ try{ b.close(); }catch(e){} }
+  }
+}
 /* ----------------------------- 布局（JS 维护，滚动过程不测 DOM） ----------------------------- */
 function canvasViewport(r){
   var el=r.scrollEl;
@@ -2951,6 +2964,10 @@ function canvasEstHeight(W){ return Math.max(300, Math.round(W*1.42)); }
 function relayoutReader(r, anchorIdx, anchorFrac){
   if(!r || !r.images || !r.images.length || !r.scrollEl) return;
   var vp=canvasViewport(r), vw=vp.vw||360, vh=vp.vh||600, n=r.images.length;
+  // 缓存视口/画布尺寸：绘制每帧不再读 clientWidth/Height，避免与 DOM 写入交替触发同步布局
+  r._vw=vw; r._vh=vh;
+  r._cw=(r.root && r.root.clientWidth)||vw; r._ch=(r.root && r.root.clientHeight)||vh;
+  r.drawVer=(r.drawVer||0)+1;
   r.contentW=canvasContentWidth(r);
   if(r.mode==='WEBTOON'){
     var W=r.contentW, est=canvasEstHeight(W);
@@ -3120,29 +3137,30 @@ function drawPagedFrame(r,ctx,cw,ch,vw,vh,sl,sTop,cs){
 }
 function drawReaderFrame(r){
   if(!r || reader!==r || !r.canvas || !r.ctx) return;
-  var cv=r.canvas, ctx=r.ctx, root=r.root||r.canvas;
-  var cw=root.clientWidth||window.innerWidth||360;
-  var ch=root.clientHeight||window.innerHeight||600;
-  if(cw<=0 || ch<=0) return;
+  if(r.images && r.images.length && (!r._cw || !r._ch || (r.mode==='WEBTOON' && (!r.pageTops || r.pageTops.length!==r.images.length)))) relayoutReader(r);
+  var cv=r.canvas, ctx=r.ctx;
+  var cw=r._cw||0, ch=r._ch||0, vw=r._vw||0, vh=r._vh||0;
+  if(!(cw>0) || !(ch>0) || !(vw>0) || !(vh>0)) return;
+  var sc=r.scrollEl;
+  var st=sc?(sc.scrollTop||0):0, sl=sc?(sc.scrollLeft||0):0;
   var dpr=Math.min(2, window.devicePixelRatio||1);
+  // 帧签名：滚动位置、布局版本、尺寸都没变时不重复清屏重绘
+  var sig=cw+'x'+ch+'@'+dpr+'|'+st+'|'+sl+'|'+(r.drawVer||0)+'|'+r.mode+'|'+r.fit+'|'+(r._colors?'1':'0');
+  if(r._sig===sig) return;
+  r._sig=sig;
   var bw=Math.max(1,Math.round(cw*dpr)), bh=Math.max(1,Math.round(ch*dpr));
-  if(cv.width!==bw || cv.height!==bh){ cv.width=bw; cv.height=bh; }
-  ctx.setTransform(dpr,0,0,dpr,0,0);
-  ctx.globalAlpha=1;
-  ctx.imageSmoothingEnabled=true;
-  try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
+  if(cv.width!==bw || cv.height!==bh){
+    cv.width=bw; cv.height=bh;
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    ctx.imageSmoothingEnabled=true;
+    try{ ctx.imageSmoothingQuality='medium'; }catch(e){}
+  }
   var cs=readerColors(r);
   ctx.fillStyle=cs.bg; ctx.fillRect(0,0,cw,ch);
   r.hitRects={};
   if(r.loadingChapter || !r.images || !r.images.length) return;
-  var sc=r.scrollEl; if(!sc) return;
-  var vw=sc.clientWidth||cw, vh=sc.clientHeight||ch;
-  if(r.mode==='WEBTOON'){
-    if(!r.pageTops || r.pageTops.length!==r.images.length) relayoutReader(r);
-    drawWebtoonFrame(r,ctx,cw,ch,vw,vh,sc.scrollTop||0,cs);
-  } else {
-    drawPagedFrame(r,ctx,cw,ch,vw,vh,sc.scrollLeft||0,sc.scrollTop||0,cs);
-  }
+  if(r.mode==='WEBTOON') drawWebtoonFrame(r,ctx,cw,ch,vw,vh,st,cs);
+  else drawPagedFrame(r,ctx,cw,ch,vw,vh,sl,st,cs);
 }
 /* 统一帧调度：滚动/图片就绪/尺寸变化都走这里，一帧只画一次 */
 function scheduleDraw(r){
@@ -3189,7 +3207,7 @@ async function renderReader(seq, p){
       mode:normReaderMode(store.get('jm_reader_mode','PAGED')), fit:normReaderFit(store.get('jm_reader_fit','HEIGHT')),
       webtoonWidth:clampReaderWidth(store.get('jm_reader_width','100')), controlsVisible:true,
       loaded:new Map(), pending:new Set(), failed:new Map(), meta:{}, slots:[], pageTops:null, pageHeights:null, contentW:0, contentH:0,
-      scrolling:false, scrollTimer:null, recycleTimer:null, holdRecycleTimer:null, rafPending:false, drawPending:false, needVisible:false,
+      scrolling:false, scrollTimer:null, recycleTimer:null, holdRecycleTimer:null, drawPending:false, needVisible:false, drawVer:0, _sig:'', _progKey:'', _nextKey:'', _vw:0, _vh:0, _cw:0, _ch:0,
       scrollEl:null, pagesEl:null, canvas:null, ctx:null, root:null, overlay:null, nextWrap:null, nextFloat:null, hitRects:{}, _colors:null,
       backHash:(lastPrevRoutePath==='/detail' && lastPrevRouteHash)?lastPrevRouteHash:''
     };
@@ -3243,7 +3261,7 @@ function buildReaderShell(r){
   r.root=$('readerRoot'); r.scrollEl=$('readerScroll'); r.pagesEl=$('readerPages'); r.overlay=$('readerOverlay');
   r.canvas=$('readerCanvas');
   try{ r.ctx=r.canvas?r.canvas.getContext('2d',{alpha:false}):null; }catch(e){ r.ctx=null; }
-  r._colors=null;
+  r._colors=null; r._sig=''; r._progKey=''; r._nextKey='';
   applyReaderRootClasses(r);
   r.scrollEl.addEventListener('scroll', onReaderScroll, {passive:true});
   function markReaderGesture(){ if(reader===r) r.gestureAt=Date.now(); }
@@ -3460,7 +3478,7 @@ function rememberPagePreview(key,url){
   if(cur && cur.url){ try{ URL.revokeObjectURL(cur.url); }catch(e){} }
   var img=new Image(); img.decoding='async';
   var rec={url:url, img:img, ready:false};
-  img.onload=function(){ rec.ready=true; if(reader) scheduleDraw(reader); };
+  img.onload=function(){ rec.ready=true; if(reader){ reader.drawVer=(reader.drawVer||0)+1; scheduleDraw(reader); } };
   img.onerror=function(){ rec.ready=false; };
   img.src=url;
   pagePreviewMem.set(key,rec);
@@ -3492,6 +3510,7 @@ function unloadPageForReader(r,index){
   var info=r.loaded.get(index); if(!info) return;
   r.loaded.delete(index);
   closePageInfo(info);
+  r.drawVer=(r.drawVer||0)+1;
   scheduleDraw(r);
 }
 function recycleLoadedPages(r){
@@ -3535,10 +3554,13 @@ function updateReaderChrome(r){
 }
 function updateReaderProgress(r){
   if(!r) return;
-  var slider=$('rSlider'), cnt=$('rProgressCount');
   var total=(r.images&&r.images.length)||0;
   var max=Math.max(0,total-1);
   var idx=Math.max(0,Math.min(max,r.pageIdx||0));
+  var pkey=total+'|'+idx;
+  if(r._progKey===pkey) return;
+  r._progKey=pkey;
+  var slider=$('rSlider'), cnt=$('rProgressCount');
   if(slider){ slider.max=String(max); slider.value=String(idx); }
   var pct=total<=1?100:(idx/max*100);
   if(cnt) cnt.textContent=total?((idx+1)+' / '+total):'0 / 0';
@@ -3549,6 +3571,10 @@ function nextChapterExists(r){ return !!(r && r.chapters && r.chapterIdx<r.chapt
 function syncNextButton(r){
   if(!r || !r.root) return;
   var show=nextChapterExists(r) && r.images && r.images.length>0;
+  var last=!!(r.images && r.pageIdx>=r.images.length-1);
+  var key=r.mode+'|'+(show?1:0)+'|'+(last?1:0);
+  if(r._nextKey===key) return;
+  r._nextKey=key;
   if(r.mode==='WEBTOON'){
     if(r.nextFloat && r.nextFloat.parentNode) r.nextFloat.parentNode.removeChild(r.nextFloat);
     if(show){
@@ -3572,7 +3598,7 @@ function syncNextButton(r){
         r.nextFloat=f;
       }
       if(r.nextFloat.parentNode!==r.root) r.root.appendChild(r.nextFloat);
-      r.nextFloat.style.display=(r.pageIdx>=r.images.length-1)?'':'none';
+      r.nextFloat.style.display=last?'':'none';
     } else if(r.nextFloat && r.nextFloat.parentNode){ r.nextFloat.parentNode.removeChild(r.nextFloat); }
   }
 }
@@ -3580,6 +3606,7 @@ function renderReaderSlots(r){
   r.loaded=new Map(); r.pending=new Set(); r.failed=new Map(); r.meta={};
   r.pageTops=null; r.pageHeights=null; r.hitRects={};
   r.pageQueue=[]; r.pageQueueGen=r.generation; r.pageActive=0;
+  r._nextKey=''; r._progKey=''; r.hitRects={};
   r.slots=[];
   applyReaderRootClasses(r);
   if(r.pagesEl) r.pagesEl.innerHTML='';
@@ -3634,28 +3661,45 @@ function saveCachedTiles(key,decoded){
     idbPut('blobs',key,rec).catch(function(){});
   } catch(e){}
 }
-/* Canvas 版分片不创建 ObjectURL（交给 createImageBitmap），预览 URL 由 pagePreviewMem 统一淘汰释放 */
-function revokeDecodedTiles(decoded){ /* 无分片 URL 需要释放 */ }
+/* Canvas 版分片不创建 ObjectURL（交给 createImageBitmap），这里只负责把尚未挂进页表的位图关掉 */
+function revokeDecodedTiles(decoded){
+  if(!decoded || !decoded.tiles) return;
+  for(var i=0;i<decoded.tiles.length;i++){
+    var t=decoded.tiles[i], b=t&&t.bitmap;
+    if(b && b.close){ try{ b.close(); }catch(e){} }
+    if(t) t.bitmap=null;
+  }
+}
 
-/* Canvas 版挂载：分片解码成 ImageBitmap 进入内存页表，之后由绘制循环直接上屏 */
+/* Canvas 版挂载：分片优先用 Worker 解码并 transfer 过来的 ImageBitmap，缓存路径也走 Worker 解码，进内存页表后由绘制循环直接上屏 */
 async function renderPageTiles(r,index,decoded,gen){
   if(pageAbandoned(r,gen,index)){ revokeDecodedTiles(decoded); return; }
   var srcs=(decoded && decoded.tiles)||[];
   if(!srcs.length) throw new Error('分片数据为空');
-  var results;
+  var results=new Array(srcs.length), missing=[];
+  for(var k=0;k<srcs.length;k++){
+    if(srcs[k] && srcs[k].bitmap) results[k]=srcs[k].bitmap;
+    else if(srcs[k] && srcs[k].blob) missing.push(k);
+  }
   try {
-    results=await Promise.all(srcs.map(function(t){ return canvasDecodeTile(t.blob); }));
+    if(missing.length){
+      var got=await canvasDecodeTiles(missing.map(function(i){ return srcs[i].blob; }));
+      for(var j=0;j<missing.length;j++) results[missing[j]]=got[j];
+    }
   } catch(e){
+    closeBitmapList(missing.map(function(i){ return results[i]; }));
     revokeDecodedTiles(decoded);
     throw e;
   }
   if(pageAbandoned(r,gen,index)){
-    results.forEach(function(b){ try{ if(b && b.close) b.close(); }catch(e){} });
+    closeBitmapList(missing.map(function(i){ return results[i]; }));
     revokeDecodedTiles(decoded);
     return;
   }
-  var tiles=results.map(function(src,k){
-    var t=srcs[k]||{};
+  // 所有权移交给页表：清掉 decoded 上的 bitmap 引用，避免两处重复 close
+  for(var z=0;z<srcs.length;z++){ if(srcs[z] && srcs[z].bitmap){ srcs[z].bitmap=null; } }
+  var tiles=results.map(function(src,q){
+    var t=srcs[q]||{};
     return {src:src, w:src.width||src.naturalWidth||t.width||decoded.width, h:src.height||src.naturalHeight||t.height||decoded.height};
   });
   var oldTop=(r.pageTops && r.pageTops[index]!==undefined)?r.pageTops[index]:0;
@@ -3679,6 +3723,7 @@ async function renderPageTiles(r,index,decoded,gen){
 function showPageLoading(r,index){
   if(!r || !r.images || index<0 || index>=r.images.length || r.loaded.has(index)) return;
   if(r.failed && r.failed.has(index)) r.failed.delete(index);
+  r.drawVer=(r.drawVer||0)+1;
   scheduleDraw(r);
 }
 function showPageError(r,index,e){
@@ -3686,6 +3731,7 @@ function showPageError(r,index,e){
   if(!r.failed) r.failed=new Map();
   if(r.loaded.has(index)) return;
   r.failed.set(index, e);
+  r.drawVer=(r.drawVer||0)+1;
   scheduleDraw(r);
 }
 /* ----------------------------- 滚动 / 可见页 ----------------------------- */
@@ -3705,11 +3751,11 @@ function updateVisiblePage(r){
   if(!r || !r.scrollEl || !r.images || !r.images.length) return;
   var n=r.images.length, best=r.pageIdx||0;
   if(r.mode!=='WEBTOON'){
-    var vw=r.scrollEl.clientWidth||window.innerWidth||360;
+    var vw=r._vw||r.scrollEl.clientWidth||window.innerWidth||360;
     best=Math.max(0, Math.min(n-1, Math.round((r.scrollEl.scrollLeft||0)/vw)));
   } else {
     if(!r.pageTops || r.pageTops.length!==n) relayoutReader(r);
-    var vh=r.scrollEl.clientHeight||window.innerHeight||600;
+    var vh=r._vh||r.scrollEl.clientHeight||window.innerHeight||600;
     best=findWebtoonPage(r, (r.scrollEl.scrollTop||0)+vh*0.45);
   }
   if(best!==r.pageIdx && best>=0 && best<n){
@@ -3943,6 +3989,7 @@ function memFpsTick(ts){
     if(dt>=500){
       memFpsVal=Math.round((memFpsCount+1)*1000/dt);
       memFpsCount=0; memFpsWinStart=now;
+      var fEl=document.getElementById('memHudFps'); if(fEl) fEl.textContent=memFpsVal+' fps';
     } else { memFpsCount++; }
   } else { memFpsWinStart=now; memFpsCount=0; }
   memFpsRaf=requestAnimationFrame(memFpsTick);
@@ -3975,7 +4022,7 @@ function renderMemHud(){
   if(pageCacheIndex) cacheTxt=pageCacheIndex.length+' 条 · '+fmtMB(pageCacheBytes)+' MB';
   var totalPages=r.images?r.images.length:0;
   var fpsTxt=(memFpsVal>0?memFpsVal:'—')+' fps';
-  el.innerHTML='<div>帧率 <b>'+fpsTxt+'</b> · 位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
+  el.innerHTML='<div>帧率 <b id="memHudFps">'+fpsTxt+'</b> · 位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
     +'<div>JS 堆 '+heap+(limit?(' '+limit):'')+'</div>'
     +'<div>磁盘缓存 '+cacheTxt+'</div>'
     +'<div style="opacity:.7">第 '+(r.pageIdx+1)+' / '+totalPages+' 页 · '+(r.mode==='WEBTOON'?'条漫':'单页')+'</div>';
