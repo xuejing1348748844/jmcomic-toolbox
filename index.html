@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231114101">
+<meta name="app-version" content="20261231140525">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -531,6 +531,73 @@ var JMKit = (function(){
     throw (lastErr || new Error(failMsg || '重试失败'));
   }
 
+  /* ---- 请求去重：相同 key 的在途任务共享同一个 Promise，结束后自动释放 ---- */
+  function createDedupe(){
+    var inflight = new Map();
+    return {
+      run: function(key, fn){
+        if(inflight.has(key)) return inflight.get(key);
+        var p;
+        try { p = Promise.resolve(fn()); } catch(e){ p = Promise.reject(e); }
+        inflight.set(key, p);
+        var clear = function(){ if(inflight.get(key) === p) inflight.delete(key); };
+        p.then(clear, clear);
+        return p;
+      },
+      size: function(){ return inflight.size; },
+      /* 页面切换取消请求后立即清空在途表，避免下一个页面拿到已取消的旧 Promise */
+      reset: function(){ inflight.clear(); }
+    };
+  }
+
+  /* ---- 取消作用域：收集可取消的回调，页面切换时一次性取消 ---- */
+  function createScope(){
+    var pending = new Set();
+    return {
+      add: function(fn){ if(typeof fn === 'function') pending.add(fn); },
+      remove: function(fn){ pending.delete(fn); },
+      cancel: function(){ pending.forEach(function(fn){ try { fn(); } catch(e){} }); pending.clear(); },
+      size: function(){ return pending.size; }
+    };
+  }
+
+  /* ---- 轻量熔断器：短时间内网络失败达到阈值后暂停请求，冷却结束自动恢复试探 ---- */
+  function createBreaker(opts){
+    opts = opts || {};
+    var threshold = opts.failThreshold || 8;
+    var windowMs = opts.windowMs || 20000;
+    var cooldownMs = opts.cooldownMs || 20000;
+    var fails = [], openUntil = 0;
+    function prune(now){ while(fails.length && now - fails[0] > windowMs) fails.shift(); }
+    return {
+      canPass: function(){
+        var now = Date.now();
+        if(openUntil && now < openUntil) return false;
+        if(openUntil && now >= openUntil) openUntil = 0;
+        return true;
+      },
+      ok: function(){ fails = []; openUntil = 0; },
+      fail: function(){
+        var now = Date.now(); prune(now); fails.push(now);
+        if(fails.length >= threshold){ openUntil = now + cooldownMs; fails = []; }
+      },
+      isOpen: function(){ return openUntil > Date.now(); },
+      reset: function(){ fails = []; openUntil = 0; }
+    };
+  }
+
+  /* ---- 本地错误日志：环形缓冲，最多保留 max 条，写入失败不影响页面 ---- */
+  function createErrorLog(max){
+    var limit = max || 50, key = 'jm_err_log_v1', list = [];
+    try { var raw = localStorage.getItem(key); var arr = raw ? JSON.parse(raw) : []; if(Array.isArray(arr)) list = arr.slice(-limit); } catch(e){}
+    function save(){ try { localStorage.setItem(key, JSON.stringify(list)); } catch(e){} }
+    return {
+      add: function(rec){ try { list.push(rec); if(list.length > limit) list = list.slice(-limit); save(); } catch(e){} },
+      list: function(){ return list.slice(); },
+      clear: function(){ list = []; save(); }
+    };
+  }
+
   /* ---- 统一菜单：各目录按钮集中登记，点击只回传动作 id 给工具集统一调用，层级切换自动开/关 ---- */
   function createMenu(){
     var defs = Object.create(null);      // 层级名 -> 按钮/内容定义
@@ -596,10 +663,15 @@ var JMKit = (function(){
     function getResult(){ return lastResult; }
     return { define: define, action: action, mount: mount, show: show, hide: hide, run: run, getResult: getResult, level: function(){ return level; } };
   }
-  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry, createMenu: createMenu };
+  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry, createMenu: createMenu, createDedupe: createDedupe, createScope: createScope, createBreaker: createBreaker, createErrorLog: createErrorLog };
 })();
 var CFG = JMKit.config;
 var JMKitMenu = JMKit.createMenu();
+/* 网络层加固：接口请求去重 / 页面切换取消 / 轻量熔断 / 本地错误日志 */
+var apiDedupe = JMKit.createDedupe();
+var apiScope = JMKit.createScope();
+var apiBreaker = JMKit.createBreaker({ failThreshold: 8, windowMs: 20000, cooldownMs: 20000 });
+var JMErrorLog = JMKit.createErrorLog(50);
 /* 主题：默认淡粉色，可切换为深色蓝；选择结果保存在本机并应用到整个工具箱与阅读器 */
 var THEME_NAMES={dark:'深色蓝', pink:'淡粉色'};
 function normTheme(t){ return String(t||'').toLowerCase()==='dark'?'dark':'pink'; }
@@ -1298,6 +1370,10 @@ async function apiTryHost(base, path, opts, ctrl){
     return map;
   } catch(e){
     clearTimeout(timer);
+    // 页面切换主动取消：不降权、不重试，直接标记取消并结束
+    if(ac && ac.cancelled){
+      var ce=makeApiError('请求已取消', true); ce.cancelled=true; throw ce;
+    }
     // 业务错误（密码错误、401 等）、以及对冲胜出后主动 abort 的落败请求，都不是线路故障，不参与降权
     if(hostFailed(e)) noteApiFail(base);
     throw e;
@@ -1309,8 +1385,12 @@ function apiHedge(hosts, path, opts){
   /* 接口对冲：首选线路超过延迟上限才补发第二条，逻辑复用 JMKit.race */
   return JMKit.race(hosts.slice(0, 2), function(base, hi, ok, fail){
     var ctrl=new AbortController();
-    apiTryHost(base, path, opts, ctrl).then(function(map){ ok(map); }, function(e){ fail(e); });
-    return function(){ ctrl.jumped=true; try{ ctrl.abort(); }catch(e){} };
+    // 对冲落败（正常让出）：只中止不标记取消；页面切换取消：标记 cancelled 让上层不降权、不重试
+    var abortRace=function(){ ctrl.jumped=true; try{ ctrl.abort(); }catch(e){} };
+    var abortPage=function(){ ctrl.cancelled=true; ctrl.jumped=true; try{ ctrl.abort(); }catch(e){} };
+    apiScope.add(abortPage);
+    apiTryHost(base, path, opts, ctrl).then(function(map){ apiScope.remove(abortPage); ok(map); }, function(e){ apiScope.remove(abortPage); fail(e); });
+    return abortRace;
   }, { fallbackDelay: CFG.net.apiHedgeDelay, stopOn: function(e){ return !!(e && e.noRetry); } }).then(function(res){
     if(res && res.value) return { map: res.value, base: res.host };
     throw (res && res.error) || new Error('网络请求失败');
@@ -1321,34 +1401,54 @@ function isFatalApiError(e){
   if(e.noRetry) return true;
   return String(e.message||'').indexOf('404')>=0;
 }
-async function apiRequest(path, opts){
-  opts = opts || {};
+async function apiDoRequest(path, opts){
+  if(!apiBreaker.canPass()) throw new Error('网络请求失败：服务暂时不可用，请稍后重试');
   var tried = orderedApiHosts();
   if(!tried.length) throw new Error('网络请求失败：无可用域名');
-  var lastErr=null;
-  // 写操作（登录/收藏/评论等 POST）不做对冲：可能重复提交副作用，也不该把凭据同时发到两条线路
-  if(!opts.form){
-    try {
-      var won = await apiHedge(tried, path, opts);
-      promoteDomain(won.base);
-      return won.map;
-    } catch(e){
-      lastErr=e;
-      if(isFatalApiError(e)) throw e;
+  var lastErr=null, ok=false, cancelled=false;
+  try {
+    // 写操作（登录/收藏/评论等 POST）不做对冲：可能重复提交副作用，也不该把凭据同时发到两条线路
+    if(!opts.form){
+      try {
+        var won = await apiHedge(tried, path, opts);
+        promoteDomain(won.base);
+        ok=true; apiBreaker.ok();
+        return won.map;
+      } catch(e){
+        lastErr=e;
+        if(e && e.cancelled) cancelled=true;
+        if(isFatalApiError(e)) throw e;
+      }
     }
-  }
-  for(var i=(opts.form?0:2);i<tried.length;i++){
-    var base=tried[i];
-    try {
-      var map=await apiTryHost(base, path, opts);
-      promoteDomain(base);
-      return map;
-    } catch(e){
-      lastErr=e;
-      if(isFatalApiError(e)) throw e;
+    for(var i=(opts.form?0:2);i<tried.length;i++){
+      var base=tried[i];
+      var ac=new AbortController();
+      var abortPage=function(){ ac.cancelled=true; ac.jumped=true; try{ ac.abort(); }catch(e){} };
+      apiScope.add(abortPage);
+      try {
+        var map=await apiTryHost(base, path, opts, ac);
+        promoteDomain(base);
+        ok=true; apiBreaker.ok();
+        return map;
+      } catch(e){
+        lastErr=e;
+        if(e && e.cancelled) cancelled=true;
+        if(isFatalApiError(e)) throw e;
+      } finally { apiScope.remove(abortPage); }
     }
+    throw new Error('网络请求失败：'+((lastErr&&lastErr.message)||'无可用域名'));
+  } finally {
+    if(!ok && !cancelled && lastErr && !isFatalApiError(lastErr)) apiBreaker.fail();
   }
-  throw new Error('网络请求失败：'+((lastErr&&lastErr.message)||'无可用域名'));
+}
+async function apiRequest(path, opts){
+  opts = opts || {};
+  // 读请求去重：并发中的相同 GET 共享一次在途请求，避免重复点击/多入口同时请求同一接口
+  if(!opts.form && !opts.noDedupe){
+    var key=path+'|'+(opts.params?JSON.stringify(opts.params):'')+'|'+(opts.secret||'')+'|'+(opts.withAuth!==false?1:0)+'|'+((auth&&auth.jwt)||'');
+    return apiDedupe.run(key, function(){ return apiDoRequest(path, opts); });
+  }
+  return apiDoRequest(path, opts);
 }
 async function apiGetData(path, params, secret, withAuth){
   var env=await apiRequest(path,{params:params,secret:secret,withAuth:withAuth});
@@ -1778,6 +1878,8 @@ async function renderRoute(){
   var seq=++viewSeq;
   cleanupReader();
   document.body.classList.remove('reader-mode');
+  apiScope.cancel();
+  apiDedupe.reset();
   JMKitMenu.hide();
   var r=parseHash();
   var curHash=location.hash||hrefFor(r.path,r.params);
@@ -3690,6 +3792,44 @@ JMKitMenu.define('comments', [
   {act:'comments-refresh', label:'↻ 刷新', cls:'refresh-btn'}
 ]);
 window.__jmMenu=JMKitMenu;
+
+/* ----------------------------- 全局错误兜底（测试版→正式版） -----------------------------
+   捕获未处理的 JS 异常与未处理的 Promise 拒绝：不崩溃页面、写本地环形日志（最多 50 条）、
+   节流提示一次「页面出现异常，可刷新重试」，并可通过 __jmErrLog() 导出排查。 */
+var __jmLastErrToast=0;
+function __jmLogError(type, err, extra){
+  try {
+    var msg='';
+    if(err && err.message) msg=String(err.message);
+    else if(err && err.reason && err.reason.message) msg=String(err.reason.message);
+    else msg=String(err===undefined||err===null?'':err);
+    if(!msg) return;
+    if(/AbortError|The operation was aborted|The user aborted a request|请求已取消/i.test(msg)) return;
+    JMErrorLog.add({t:Date.now(), type:type, msg:msg.slice(0,300), extra:extra?String(extra).slice(0,200):''});
+    var now=Date.now();
+    if(now-__jmLastErrToast>15000){
+      __jmLastErrToast=now;
+      try { toast('页面出现异常，可刷新重试'); } catch(e){}
+    }
+  } catch(e){}
+}
+window.addEventListener('error', function(ev){
+  try {
+    if(ev && ev.target && ev.target!==window && ev.target.tagName){
+      // 资源加载失败：图片失败已有占位/重试机制，不当作页面异常；脚本加载失败才记录
+      if(/^IMG$/i.test(ev.target.tagName)) return;
+      if(!/^SCRIPT$/i.test(ev.target.tagName)) return;
+      __jmLogError('resource', '脚本加载失败 '+(ev.target.src||''), '');
+      return;
+    }
+    __jmLogError('error', ev && (ev.error || ev.message), ev && ev.filename ? (ev.filename+':'+ev.lineno) : '');
+  } catch(e){}
+}, true);
+window.addEventListener('unhandledrejection', function(ev){
+  __jmLogError('rejection', ev && (ev.reason || ev), '');
+});
+window.__jmErrLog=function(){ return JMErrorLog.list(); };
+window.__jmNet={ request:function(path,opts){ return apiRequest(path, opts||{}); }, scope:apiScope, dedupe:apiDedupe, breaker:apiBreaker };
 
 /* ----------------------------- 启动 ----------------------------- */
 /* 只读诊断钩子：自动化测试与线上排障用，不参与任何业务逻辑 */
