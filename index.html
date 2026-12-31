@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231140825">
+<meta name="app-version" content="20261231141129">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -252,7 +252,12 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 
 .app-update-mask{position:fixed;inset:0;z-index:9999;background:var(--sheet-mask);display:flex;align-items:center;justify-content:center;padding:24px;}
 .app-update-box{width:min(320px,100%);background:var(--card);border:1px solid var(--line2);border-radius:14px;padding:20px 18px;text-align:center;}
-.app-update-text{font-size:16px;font-weight:700;color:var(--white);margin-bottom:16px;}
+.app-update-text{font-size:16px;font-weight:700;color:var(--white);margin-bottom:12px;}
+.app-update-notes{text-align:left;font-size:13px;line-height:1.55;color:var(--gray);background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:16px;max-height:42vh;overflow:auto;-webkit-overflow-scrolling:touch;}
+.app-update-notes-title{color:var(--white);font-weight:700;font-size:13px;margin-bottom:6px;word-break:break-word;}
+.app-update-notes-list{margin:0;padding-left:18px;}
+.app-update-notes-list li{margin:2px 0;word-break:break-word;}
+.app-update-empty{color:var(--gray);}
 .app-update-btn{width:100%;min-height:48px;margin:0;}
 </style>
 </head>
@@ -3699,14 +3704,47 @@ document.addEventListener('visibilitychange', function(){
 });
 
 /* ----------------------------- 版本更新检测 ----------------------------- */
-var APP_UPDATE_SHOWN=false, APP_UPDATE_TIMER=null;
+var APP_UPDATE_SHOWN=false, APP_UPDATE_TIMER=null, APP_UPDATE_NOTES=null;
+/* 更新内容：读取站点根目录 changelog.json（部署脚本每次更新自动写入最新一条），
+   弹窗展示最新一版的日期与改动要点；读取失败时给出简短兜底文案，不影响刷新更新 */
+function updateNotesHTML(data){
+  var entries=(data && Array.isArray(data.entries)) ? data.entries : [];
+  var e=entries[0];
+  if(!e || !Array.isArray(e.items) || !e.items.length){
+    return '<div class="app-update-empty">稳定性与体验优化</div>';
+  }
+  var html='';
+  var meta=String(e.date||'');
+  if(e.version && !meta) meta=String(e.version);
+  if(e.title) meta=meta ? (meta+' · '+e.title) : String(e.title);
+  if(meta) html+='<div class="app-update-notes-title">'+esc(meta)+'</div>';
+  html+='<ul class="app-update-notes-list">';
+  for(var i=0;i<e.items.length;i++) html+='<li>'+esc(String(e.items[i]))+'</li>';
+  html+='</ul>';
+  return html;
+}
+function renderUpdateNotes(data){
+  var box=document.getElementById('appUpdateNotes');
+  if(box) box.innerHTML=updateNotesHTML(data);
+}
+function loadUpdateNotes(){
+  return fetch('./changelog.json?t='+Date.now(),{cache:'no-store'}).then(function(r){
+    if(!r.ok) throw new Error('no changelog');
+    return r.json();
+  }).then(function(data){
+    APP_UPDATE_NOTES=data; renderUpdateNotes(data);
+  }).catch(function(){
+    renderUpdateNotes(null);
+  });
+}
 function showAppUpdatePopup(){
   if(APP_UPDATE_SHOWN || document.getElementById('appUpdateMask')) return;
   APP_UPDATE_SHOWN=true;
   var mask=document.createElement('div');
   mask.className='app-update-mask'; mask.id='appUpdateMask';
-  mask.innerHTML='<div class="app-update-box"><div class="app-update-text">版本已更新</div><button class="tool-btn pink app-update-btn" onclick="applyAppUpdate()">刷新更新</button></div>';
+  mask.innerHTML='<div class="app-update-box"><div class="app-update-text">版本已更新</div><div class="app-update-notes" id="appUpdateNotes"><div class="app-update-empty">正在读取更新内容…</div></div><button class="tool-btn pink app-update-btn" onclick="applyAppUpdate()">刷新更新</button></div>';
   document.body.appendChild(mask);
+  if(APP_UPDATE_NOTES) renderUpdateNotes(APP_UPDATE_NOTES); else loadUpdateNotes();
 }
 window.applyAppUpdate=function(){
   try {
