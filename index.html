@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231145938">
+<meta name="app-version" content="20261231153136">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -3201,10 +3201,13 @@ function updateReaderChrome(r){
 }
 function updateReaderProgress(r){
   if(!r) return;
-  var slider=$('rSlider'), cnt=$('rProgressCount');
   var total=(r.images&&r.images.length)||0;
   var max=Math.max(0,total-1);
   var idx=Math.max(0,Math.min(max,r.pageIdx||0));
+  var pkey=total+'|'+idx;
+  if(r._progKey===pkey) return;
+  r._progKey=pkey;
+  var slider=$('rSlider'), cnt=$('rProgressCount');
   if(slider){ slider.max=String(max); slider.value=String(idx); }
   var pct=total<=1?100:(idx/max*100);
   if(cnt) cnt.textContent=total?((idx+1)+' / '+total):'0 / 0';
@@ -3622,6 +3625,7 @@ function memFpsTick(ts){
     if(dt>=500){
       memFpsVal=Math.round((memFpsCount+1)*1000/dt);
       memFpsCount=0; memFpsWinStart=now;
+      var fEl=document.getElementById('memHudFps'); if(fEl) fEl.textContent=memFpsVal+' fps';
     } else { memFpsCount++; }
   } else { memFpsWinStart=now; memFpsCount=0; }
   memFpsRaf=requestAnimationFrame(memFpsTick);
@@ -3654,7 +3658,7 @@ function renderMemHud(){
   if(pageCacheIndex) cacheTxt=pageCacheIndex.length+' 条 · '+fmtMB(pageCacheBytes)+' MB';
   var totalPages=r.images?r.images.length:0;
   var fpsTxt=(memFpsVal>0?memFpsVal:'—')+' fps';
-  el.innerHTML='<div>帧率 <b>'+fpsTxt+'</b> · 位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
+  el.innerHTML='<div>帧率 <b id="memHudFps">'+fpsTxt+'</b> · 位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
     +'<div>JS 堆 '+heap+(limit?(' '+limit):'')+'</div>'
     +'<div>磁盘缓存 '+cacheTxt+'</div>'
     +'<div style="opacity:.7">第 '+(r.pageIdx+1)+' / '+totalPages+' 页 · '+(r.mode==='WEBTOON'?'条漫':'单页')+'</div>';
