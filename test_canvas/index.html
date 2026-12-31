@@ -3931,7 +3931,26 @@ function pumpDecodeSlots(){
   if(decodeLazyQueue.length) scheduleLazyDecode(CFG.reader.decodeLazyDelay*2);
 }
 var memHudTimer=0;
+/* 当前帧率：只在内存显示开启且处于阅读器时统计，rAF 统计每 500ms 窗口内的实际渲染帧数 */
+var memFpsRaf=0, memFpsCount=0, memFpsWinStart=0, memFpsVal=0;
 function memHudOn(){ return store.get('jm_mem_hud','0')==='1'; }
+function memFpsTick(ts){
+  memFpsRaf=0;
+  if(!memHudOn() || !reader){ memFpsCount=0; memFpsWinStart=0; memFpsVal=0; return; }
+  var now=(typeof ts==='number')?ts:Date.now();
+  if(memFpsWinStart){
+    var dt=now-memFpsWinStart;
+    if(dt>=500){
+      memFpsVal=Math.round((memFpsCount+1)*1000/dt);
+      memFpsCount=0; memFpsWinStart=now;
+    } else { memFpsCount++; }
+  } else { memFpsWinStart=now; memFpsCount=0; }
+  memFpsRaf=requestAnimationFrame(memFpsTick);
+}
+function memFpsStop(){
+  if(memFpsRaf){ try{ cancelAnimationFrame(memFpsRaf); }catch(e){} memFpsRaf=0; }
+  memFpsCount=0; memFpsWinStart=0; memFpsVal=0;
+}
 function pageBitmapBytes(r){
   if(!r || !r.loaded) return 0;
   var bytes=0;
@@ -3955,7 +3974,8 @@ function renderMemHud(){
   var cacheTxt='—';
   if(pageCacheIndex) cacheTxt=pageCacheIndex.length+' 条 · '+fmtMB(pageCacheBytes)+' MB';
   var totalPages=r.images?r.images.length:0;
-  el.innerHTML='<div>位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
+  var fpsTxt=(memFpsVal>0?memFpsVal:'—')+' fps';
+  el.innerHTML='<div>帧率 <b>'+fpsTxt+'</b> · 位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
     +'<div>JS 堆 '+heap+(limit?(' '+limit):'')+'</div>'
     +'<div>磁盘缓存 '+cacheTxt+'</div>'
     +'<div style="opacity:.7">第 '+(r.pageIdx+1)+' / '+totalPages+' 页 · '+(r.mode==='WEBTOON'?'条漫':'单页')+'</div>';
@@ -3963,8 +3983,12 @@ function renderMemHud(){
 function applyMemHudState(){
   var on=memHudOn();
   if(memHudTimer){ clearInterval(memHudTimer); memHudTimer=0; }
-  if(on){ renderMemHud(); memHudTimer=setInterval(renderMemHud, 1500); }
-  else renderMemHud();
+  if(on){
+    renderMemHud(); memHudTimer=setInterval(renderMemHud, 1500);
+    if(!memFpsRaf){ memFpsVal=0; memFpsCount=0; memFpsWinStart=0; memFpsRaf=requestAnimationFrame(memFpsTick); }
+  } else {
+    memFpsStop(); renderMemHud();
+  }
 }
 window.toggleMemHud=function(){
   store.set('jm_mem_hud', memHudOn()?'0':'1');
