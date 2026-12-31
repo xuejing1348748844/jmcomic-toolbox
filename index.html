@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231094147">
+<meta name="app-version" content="20261231101538">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -323,6 +323,211 @@ var store = {
   set: function(k, v){ try { localStorage.setItem(k, String(v)); } catch(e){} },
   remove: function(k){ try { localStorage.removeItem(k); } catch(e){} }
 };
+/* ==========================================================================
+   【统一工具集 JMKit】—— 以后做性能 / 调度 / 网络优化，默认只改这一段。
+   包含：全局可调配置(config)、线路池(createHostPool)、并发队列(createQueue)、
+        线路竞速(race)、顺序重试(withRetry)。
+   业务代码只调用这里的接口，不再各自维护一套网络 / 队列 / 重试逻辑。
+   ========================================================================== */
+var JMKit = (function(){
+  /* ---- 全局配置（唯一调参入口） ---- */
+  var config = {
+    net: {
+      connectTimeout: 8000,          // 内页图片：等待响应头超时
+      downloadTimeout: 20000,        // 内页图片：下载阶段超时
+      fallbackDelay: 1800,           // 首选线路多久没结果就启用备用线路
+      fastFallbackDelay: 900,        // 当前阅读页 / 首图：更早切换备用线路
+      backupStagger: 550,            // 备用线路之间的启动间隔
+      failCooldown: 3000,            // 线路失败后的基础冷却
+      failCooldownMax: 30000,        // 线路失败后的最大冷却
+      apiTimeout: 8000,              // 接口单线路超时
+      apiHedgeDelay: 700,            // 接口对冲请求延迟
+      coverTimeout: 8000,            // 封面单线路超时
+      coverFallbackDelay: 700,       // 封面备用线路延迟
+      coverRetries: 2,               // 封面失败后的自动重试次数（不含首次尝试）
+      coverRetryDelay: 400,          // 封面每次重试前的等待
+      coverConcurrency: 6,           // 封面并发任务数
+      pageRetryDelays: [0, 500, 1200],      // 内页加载每一轮的等待间隔
+      coverSuffixes: ['.jpg', '_3x4.jpg']   // 封面试试的文件名后缀顺序
+    },
+    cache: {
+      pageVer: 'v4',                 // 分片缓存版本（改它会让旧缓存自动作废）
+      pageQuality: 'high',
+      maxEntries: 520,
+      maxBytes: 220 * 1024 * 1024,
+      coverName: 'jm-cover-cache-v1',
+      coverMetaTTL: 2 * 24 * 60 * 60 * 1000,
+      previewMax: 240,
+      historyTTL: 60 * 1000
+    },
+    reader: {
+      targetWidth: 960,
+      decodeConcurrency: 2,
+      decodeLazyConcurrency: 1,
+      decodeLazyDelay: 60,
+      loadConcurrency: 5,
+      loadConcurrencyFast: 9,
+      windowBack: 3, windowAhead: 5,   // 加载窗口：前方 5 页、身后 3 页
+      keepBack: 3, keepAhead: 5,       // 常驻窗口：前方 5 页 + 当前页 + 身后 3 页 = 最多 9 页
+      urgentBack: 1, urgentAhead: 2,
+      recycleDelay: 450,
+      recycleMinAge: 1200
+    }
+  };
+
+  /* ---- 线路池：失败冷却(指数退避) + 成功清零 + 可选耗时排序 ---- */
+  function createHostPool(opts){
+    opts = opts || {};
+    var baseCooldown = opts.baseCooldown || 3000;
+    var maxCooldown = opts.maxCooldown || 30000;
+    var maxFails = opts.maxFails || 6;
+    var useLatency = !!opts.useLatency;
+    var normalize = opts.normalize || function(h){ return h; };
+    var health = {}, latency = {};
+    return {
+      fail: function(host){
+        var h = normalize(host); if(!h) return;
+        var rec = health[h] || {fails:0, until:0};
+        rec.fails = Math.min(maxFails, (rec.fails || 0) + 1);
+        rec.until = Date.now() + Math.min(maxCooldown, baseCooldown * Math.pow(2, rec.fails - 1));
+        health[h] = rec;
+      },
+      ok: function(host){ var h = normalize(host); if(h && health[h]) delete health[h]; },
+      noteLatency: function(host, ms){
+        if(!useLatency) return;
+        var h = normalize(host); if(!h || !(ms > 0)) return;
+        var old = latency[h];
+        latency[h] = (old === undefined) ? ms : Math.round(old * 0.6 + ms * 0.4);
+      },
+      /* 健康线路在前（按耗时从快到慢，未测过保持原顺序），冷却中的排最后 */
+      order: function(list){
+        var now = Date.now(), healthy = [], cooling = [];
+        list.forEach(function(raw){
+          var h = normalize(raw), rec = health[h];
+          if(rec && rec.until > now) cooling.push(h);
+          else { if(rec) delete health[h]; healthy.push(h); }
+        });
+        if(!useLatency) return healthy.concat(cooling);
+        var measured = [], unmeasured = [];
+        healthy.forEach(function(h){ (latency[h] === undefined ? unmeasured : measured).push(h); });
+        measured.sort(function(a, b){ return latency[a] - latency[b]; });
+        return measured.concat(unmeasured, cooling);
+      }
+    };
+  }
+
+  /* ---- 并发队列：固定/动态并发、可选优先级权重(越小越先)、可选暂停 ---- */
+  function createQueue(opts){
+    opts = opts || {};
+    var waiting = [], active = 0;
+    function limit(){
+      var n = (typeof opts.concurrency === 'function') ? opts.concurrency() : opts.concurrency;
+      return Math.max(1, n | 0);
+    }
+    function paused(){ return opts.paused ? !!opts.paused() : false; }
+    function pick(){
+      if(!opts.weight || waiting.length < 2) return 0;
+      var best = 0, bw = opts.weight(waiting[0]);
+      for(var i = 1; i < waiting.length; i++){
+        var w = opts.weight(waiting[i]);
+        if(w < bw){ bw = w; best = i; }
+      }
+      return best;
+    }
+    function pump(){
+      while(!paused() && active < limit() && waiting.length){
+        var job = waiting.splice(pick(), 1)[0];
+        active++;
+        Promise.resolve().then(job.task).then(job.resolve, job.reject).then(function(){
+          active = Math.max(0, active - 1);
+          pump();
+        });
+      }
+    }
+    return {
+      run: function(task, meta){
+        return new Promise(function(resolve, reject){
+          waiting.push({task:task, meta:meta, resolve:resolve, reject:reject});
+          pump();
+        });
+      },
+      size: function(){ return waiting.length; }
+    };
+  }
+
+  /* ---- 线路竞速：先用首选线路，超时或失败后按间隔启用备用线路 ---- */
+  function race(hosts, startHost, opts){
+    return new Promise(function(resolve){
+      if(!hosts || !hosts.length){ resolve({error:new Error('无可用线路')}); return; }
+      var fallbackDelay = (opts && opts.fallbackDelay > 0) ? opts.fallbackDelay : config.net.fallbackDelay;
+      var stagger = (opts && opts.stagger !== undefined) ? opts.stagger : config.net.backupStagger;
+      var done = false, pending = hosts.length, entries = [], lastErr = null, fallbackTimer = null, backupTimer = null, nextBackup = 1;
+      function clearBackupTimer(){ if(backupTimer){ clearTimeout(backupTimer); backupTimer = null; } }
+      function finish(res){
+        if(done) return; done = true;
+        if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer = null; }
+        clearBackupTimer();
+        entries.forEach(function(en){ if(en && en.abort){ try{ en.abort(); }catch(e){} } });
+        resolve(res);
+      }
+      function fail(hi, err){
+        var en = entries[hi];
+        if(!en || en.settled || done) return;
+        en.settled = true;
+        if(en.abort){ try{ en.abort(); }catch(e){} }
+        lastErr = err || new Error('网络异常');
+        pending--;
+        // 业务类错误（如 404、登录失效、服务端业务报错）标记 noRetry，直接结束竞速、不再尝试其他线路
+        if(opts && opts.stopOn && opts.stopOn(lastErr)){ finish({error:lastErr}); return; }
+        if(hi === 0){ startFallbacks(); }
+        else if(hi === nextBackup - 1 && nextBackup < hosts.length){ clearBackupTimer(); startNextBackup(0); }
+        if(pending <= 0) finish({error:lastErr});
+      }
+      function succeed(hi, value){
+        if(done || !entries[hi] || entries[hi].settled) return;
+        entries[hi].settled = true;
+        finish({host:hosts[hi], value:value});
+      }
+      function start(hi){
+        if(done || entries[hi]) return;
+        var en = {settled:false, abort:null}; entries[hi] = en;
+        en.abort = startHost(hosts[hi], hi, function(v){ succeed(hi, v); }, function(e){ fail(hi, e); });
+      }
+      function startNextBackup(delay){
+        if(done || backupTimer || nextBackup >= hosts.length) return;
+        backupTimer = setTimeout(function(){
+          backupTimer = null;
+          if(done || nextBackup >= hosts.length) return;
+          start(nextBackup++);
+          if(nextBackup < hosts.length) startNextBackup(stagger);
+        }, delay);
+      }
+      function startFallbacks(){
+        if(done) return;
+        if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer = null; }
+        startNextBackup(0);
+      }
+      start(0);
+      fallbackTimer = setTimeout(function(){ fallbackTimer = null; startFallbacks(); }, fallbackDelay);
+    });
+  }
+
+  /* ---- 顺序重试：按间隔依次执行，返回第一个有效结果；全部失败抛出最后错误或指定文案 ---- */
+  async function withRetry(delays, fn, failMsg){
+    var lastErr = null;
+    for(var r = 0; r < delays.length; r++){
+      if(delays[r] > 0) await new Promise(function(res){ setTimeout(res, delays[r]); });
+      try {
+        var out = await fn(r);
+        if(out !== null && out !== undefined && out !== false) return out;
+      } catch(e){ lastErr = e; }
+    }
+    throw (lastErr || new Error(failMsg || '重试失败'));
+  }
+
+  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry };
+})();
+var CFG = JMKit.config;
 /* 主题：默认淡粉色，可切换为深色蓝；选择结果保存在本机并应用到整个工具箱与阅读器 */
 var THEME_NAMES={dark:'深色蓝', pink:'淡粉色'};
 function normTheme(t){ return String(t||'').toLowerCase()==='dark'?'dark':'pink'; }
@@ -347,7 +552,6 @@ initTheme();
 })();
 
 /* 本地持久缓存：IndexedDB 存原图与已处理分片，localStorage 存详情/章节元数据，继续阅读无需重新联网和解码 */
-var PAGE_CACHE_VER='v4';
 var pageBlobMem=new Map();
 var idbPromise=null;
 function idbOpen(){
@@ -391,7 +595,7 @@ function idbPut(storeName,key,val){
   });
 }
 /* 分片缓存的容量管理：按条数与总字节双阈值做 LRU 淘汰，长期使用不会把 IndexedDB 撑满导致读写变慢 */
-var PAGE_CACHE_MAX_ENTRIES=520, PAGE_CACHE_MAX_BYTES=220*1024*1024, PAGE_CACHE_INDEX_KEY='tiles_index|'+PAGE_CACHE_VER;
+var PAGE_CACHE_INDEX_KEY='tiles_index|'+CFG.cache.pageVer;
 var pageCacheIndex=null, pageCacheIndexTimer=0, pageCacheBytes=0;
 /* 缓存清道夫：版本号一变，旧版分片/整页 blob 就再也进不了淘汰索引，会永久占着 IndexedDB。
    启动后空闲时扫一遍，把「版本不匹配」和「不在索引里」的记录删掉（每次会话只跑一次） */
@@ -403,7 +607,7 @@ async function sweepOrphanPageCache(){
     var keep=Object.create(null);
     for(var i=0;i<idx.length;i++){ if(idx[i] && idx[i].k) keep[idx[i].k]=1; }
     var db=await idbOpen();
-    var tilePrefix='tiles|'+PAGE_CACHE_VER+'|', pagePrefix='page|'+PAGE_CACHE_VER+'|';
+    var tilePrefix='tiles|'+CFG.cache.pageVer+'|', pagePrefix='page|'+CFG.cache.pageVer+'|';
     var victims=[];
     await new Promise(function(resolve){
       try {
@@ -468,7 +672,7 @@ function pageCacheTouch(key,size){
     pageCacheBytes+=size||0;
   }
   // 条数上限直接生效；字节上限保留至少 24 条（当前章节附近）避免刚看的页也被清掉
-  while(pageCacheIndex.length>PAGE_CACHE_MAX_ENTRIES || (pageCacheBytes>PAGE_CACHE_MAX_BYTES && pageCacheIndex.length>24)){
+  while(pageCacheIndex.length>CFG.cache.maxEntries || (pageCacheBytes>CFG.cache.maxBytes && pageCacheIndex.length>24)){
     var old=pageCacheIndex.shift();
     pageCacheBytes-=old.sz||0;
     idbDelete('blobs',old.k).catch(function(){});
@@ -711,59 +915,28 @@ function setImageHost(host){
   if(imgHosts.length>16) imgHosts.length=16;
   store.set('jm_img_hosts', imgHosts.join('\n'));
 }
-/* 线路健康度：单条线路失败后短暂降权冷却，多页并发时不会反复把坏线路当作首选 */
-var hostHealth={}, hostLatency={};
-var HOST_FAIL_COOLDOWN=3000, HOST_FAIL_COOLDOWN_MAX=30000;
-function noteImageHostFail(host){
-  var h=normalizeImageHost(host); if(!h) return;
-  var rec=hostHealth[h]||{fails:0,until:0};
-  rec.fails=Math.min(6,(rec.fails||0)+1);
-  rec.until=Date.now()+Math.min(HOST_FAIL_COOLDOWN_MAX, HOST_FAIL_COOLDOWN*Math.pow(2,rec.fails-1));
-  hostHealth[h]=rec;
-}
-function noteImageHostOk(host){
-  var h=normalizeImageHost(host); if(!h) return;
-  if(hostHealth[h]) delete hostHealth[h];
-}
-/* 线路耗时按指数滑动平均记录，用于把最快的线路排到最前 */
-function noteImageHostLatency(host, ms){
-  var h=normalizeImageHost(host); if(!h || !(ms>0)) return;
-  var old=hostLatency[h];
-  hostLatency[h]=(old===undefined)?ms:Math.round(old*0.6+ms*0.4);
-}
-function orderedImageHosts(){
-  var all=mergedImageHosts(), now=Date.now(), healthy=[], cooling=[];
-  all.forEach(function(h){
-    var rec=hostHealth[h];
-    if(rec && rec.until>now) cooling.push(h);
-    else {
-      if(rec) delete hostHealth[h];
-      healthy.push(h);
-    }
-  });
-  // 健康线路按最近实测耗时从快到慢排（没测过过的排在有数据之后、保持原顺序），冷却中的排最后
-  var unmeasured=[];
-  healthy.sort(function(a,b){
-    var la=hostLatency[a], lb=hostLatency[b];
-    if(la===undefined && lb===undefined) return 0;
-    if(la===undefined){ unmeasured.push(a); return 1; }
-    if(lb===undefined){ unmeasured.push(b); return -1; }
-    return la-lb;
-  });
-  var fast=healthy.filter(function(h){ return unmeasured.indexOf(h)<0; });
-  return fast.concat(unmeasured).concat(cooling);
-}
+/* 图片线路池：失败冷却 + 耗时排序，统一由 JMKit.createHostPool 提供 */
+var imgHostPool = JMKit.createHostPool({
+  normalize: normalizeImageHost,
+  useLatency: true,
+  maxFails: 6,
+  baseCooldown: CFG.net.failCooldown,
+  maxCooldown: CFG.net.failCooldownMax
+});
+function noteImageHostFail(host){ imgHostPool.fail(host); }
+function noteImageHostOk(host){ imgHostPool.ok(host); }
+function noteImageHostLatency(host, ms){ imgHostPool.noteLatency(host, ms); }
+function orderedImageHosts(){ return imgHostPool.order(mergedImageHosts()); }
 function coverHTML(id, cls){
   return '<div class="cover-wrap '+(cls||'')+'"><span>JM'+esc(id)+'</span><img class="cover-img" data-cover-id="'+esc(id)+'" loading="lazy" decoding="async" alt=""></div>';
 }
 var coverUrlMem=new Map(), coverLoadMem=new Map();
-var COVER_CACHE_NAME='jm-cover-cache-v1', COVER_META_TTL=2*24*60*60*1000;
 async function getCachedCoverUrl(id){
   try {
     var rec=await idbGet('json','coverurl|v1|'+id);
-    if(!rec || !rec.url || !rec.ts || Date.now()-rec.ts>COVER_META_TTL) return null;
+    if(!rec || !rec.url || !rec.ts || Date.now()-rec.ts>CFG.cache.coverMetaTTL) return null;
     if(!window.caches) return rec.url;
-    var c=await caches.open(COVER_CACHE_NAME);
+    var c=await caches.open(CFG.cache.coverName);
     var hit=await c.match(rec.url);
     if(hit){
       // 校验缓存内容确实是图片：曾经把 404/HTML 页面缓存下来的记录会在这里被清掉，避免封面坏两天
@@ -776,7 +949,6 @@ async function getCachedCoverUrl(id){
   } catch(e){}
   return null;
 }
-var HOST_CONNECT_TIMEOUT=8000, HOST_DOWNLOAD_TIMEOUT=20000, HOST_FALLBACK_DELAY=1800, HOST_BACKUP_STAGGER=550, HOST_FAST_FALLBACK_DELAY=900;
 /* 优先线路成功一次后预热连接：后续页面与封面复用同一条 TLS 连接，省掉重复建连握手 */
 var warmedHosts={};
 function warmImageHost(host){
@@ -789,66 +961,8 @@ function warmImageHost(host){
     document.head.appendChild(dns); document.head.appendChild(pre);
   } catch(e){}
 }
-/* 封面与漫画图片共用：先用当前最优线路，失败或超时后按间隔逐条启用备用线路，避免瞬间大量并发请求 */
-function raceHosts(hosts, startHost, opts){
-  return new Promise(function(resolve){
-    if(!hosts || !hosts.length){ resolve({error:new Error('无可用线路')}); return; }
-    // 首图可传入更短的备用线路启动间隔，让第一张图更快换线路重试
-    var fallbackDelay=(opts && opts.fallbackDelay>0)?opts.fallbackDelay:HOST_FALLBACK_DELAY;
-    var done=false, pending=hosts.length, entries=[], lastErr=null, fallbackTimer=null, backupTimer=null, nextBackup=1;
-    function clearBackupTimer(){ if(backupTimer){ clearTimeout(backupTimer); backupTimer=null; } }
-    function finish(res){
-      if(done) return; done=true;
-      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
-      clearBackupTimer();
-      entries.forEach(function(en){
-        if(en && en.abort){ try{ en.abort(); }catch(e){} }
-      });
-      resolve(res);
-    }
-    function fail(hi,err){
-      var en=entries[hi];
-      if(!en || en.settled || done) return;
-      en.settled=true;
-      if(en.abort){ try{ en.abort(); }catch(e){} }
-      lastErr=err||new Error('网络异常');
-      pending--;
-      if(hi===0){ startFallbacks(); }
-      else if(hi===nextBackup-1 && nextBackup<hosts.length){
-        clearBackupTimer();
-        startNextBackup(0);
-      }
-      if(pending<=0) finish({error:lastErr});
-    }
-    function succeed(hi,value){
-      if(done || !entries[hi] || entries[hi].settled) return;
-      entries[hi].settled=true;
-      finish({host:hosts[hi], value:value});
-    }
-    function start(hi){
-      if(done || entries[hi]) return;
-      var en={settled:false, abort:null}; entries[hi]=en;
-      en.abort=startHost(hosts[hi], hi, function(value){ succeed(hi,value); }, function(err){ fail(hi,err); });
-    }
-    function startNextBackup(delay){
-      if(done || backupTimer || nextBackup>=hosts.length) return;
-      backupTimer=setTimeout(function(){
-        backupTimer=null;
-        if(done || nextBackup>=hosts.length) return;
-        start(nextBackup++);
-        if(nextBackup<hosts.length) startNextBackup(HOST_BACKUP_STAGGER);
-      }, delay);
-    }
-    function startFallbacks(){
-      if(done) return;
-      if(fallbackTimer){ clearTimeout(fallbackTimer); fallbackTimer=null; }
-      startNextBackup(0);
-    }
-    start(0);
-    fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, fallbackDelay);
-  });
-}
-var COVER_DOWNLOAD_TIMEOUT=8000, COVER_FALLBACK_DELAY=1800;
+/* 封面 / 内页 / 接口共用线路竞速：实现见 JMKit.race（支持失败切换、超时启用备用、逐条错峰） */
+function raceHosts(hosts, startHost, opts){ return JMKit.race(hosts, startHost, opts); }
 function loadCoverHost(host, id, suffix, onOk, onFail){
   var url='https://'+host+'/media/albums/'+encodeURIComponent(id)+suffix;
   var img=new Image(), timer=null, done=false, startedAt=Date.now();
@@ -866,44 +980,30 @@ function loadCoverHost(host, id, suffix, onOk, onFail){
   img.onload=ok;
   img.onerror=fail;
   img.src=url;
-  timer=setTimeout(fail, COVER_DOWNLOAD_TIMEOUT);
+  timer=setTimeout(fail, CFG.net.coverTimeout);
   return function(){ if(done) return; done=true; cleanup(); };
 }
 function raceCoverRound(id, suffix){
   return raceHosts(orderedImageHosts(), function(host, hi, ok, fail){
     return loadCoverHost(host, id, suffix, function(url){ noteImageHostOk(host); ok(url); }, function(err){ noteImageHostFail(host); fail(err); });
-  },{fallbackDelay:COVER_FALLBACK_DELAY}).then(function(res){ return (res && res.value) ? {url:res.value, host:res.host} : null; });
+  },{fallbackDelay:CFG.net.coverFallbackDelay}).then(function(res){ return (res && res.value) ? {url:res.value, host:res.host} : null; });
 }
-/* 封面取图限流：列表一屏可能有几十张封面，之前全部同时发起多线路竞速会把连接池打满，
-   结果是一批封面互相拖到超时、整页留空白。改成固定并发排队，先来先取。 */
-var COVER_CONCURRENCY=6, coverQueue=[], coverActive=0; /* 任务数 6，每个任务内部还可能切换备用线路，实际连接约 12 个封顶 */
-/* 优先取离屏幕中心最近的封面：快速甩动后先补眼前这几张，后面的慢慢补，不会出现“眼前全白、很远的地方先出图” */
-function coverJobWeight(job){
-  var img=job.img;
+/* 封面取图队列：统一走 JMKit.createQueue，并发数来自配置，离屏幕中心最近的封面优先出图 */
+function coverJobWeight(img){
   if(!img || !img.isConnected) return Infinity;
   var r=img.getBoundingClientRect();
   if(r.bottom<-200 || r.top>window.innerHeight+200) return 20000+Math.abs(r.top-window.innerHeight/2);
   return Math.abs(r.top+r.height/2-window.innerHeight/2);
 }
-function pumpCoverQueue(){
-  while(coverActive<COVER_CONCURRENCY && coverQueue.length){
-    var best=0, bw=coverJobWeight(coverQueue[0]);
-    for(var i=1;i<coverQueue.length;i++){ var w=coverJobWeight(coverQueue[i]); if(w<bw){ bw=w; best=i; } }
-    var job=coverQueue.splice(best,1)[0]; coverActive++;
-    job.fn().then(job.resolve, job.reject).then(function(){ coverActive--; pumpCoverQueue(); });
-  }
-}
-function coverQueueRun(fn, img){
-  return new Promise(function(resolve,reject){
-    coverQueue.push({fn:fn, img:img, resolve:resolve, reject:reject});
-    pumpCoverQueue();
-  });
-}
+var coverQueue = JMKit.createQueue({
+  concurrency: function(){ return CFG.net.coverConcurrency; },
+  weight: function(job){ return coverJobWeight(job.meta); }
+});
 function loadCoverUrl(id, img){
   if(!id) return Promise.reject(new Error('缺少封面 ID'));
   if(coverUrlMem.has(id)) return Promise.resolve(coverUrlMem.get(id));
   if(coverLoadMem.has(id)) return coverLoadMem.get(id);
-  var queued=coverQueueRun(function(){ return fetchCoverUrl(id); }, img);
+  var queued=coverQueue.run(function(){ return fetchCoverUrl(id); }, img);
   coverLoadMem.set(id,queued);
   queued.then(function(){ coverLoadMem.delete(id); }, function(){ coverLoadMem.delete(id); });
   return queued;
@@ -911,19 +1011,18 @@ function loadCoverUrl(id, img){
 async function fetchCoverUrl(id){
   var cached=await getCachedCoverUrl(id);
   if(cached){ coverUrlMem.set(id,cached); return cached; }
-  // 两种封面文件名后缀都试：老本子用 id.jpg，部分新本子只有 3:4 裁切版
-  for(var round=0; round<2; round++){
-    var winner=await raceCoverRound(id, round===0?'.jpg':'_3x4.jpg');
-    if(winner){
-      setImageHost(winner.host);
-      coverUrlMem.set(id,winner.url);
-      warmCoverCache(winner.url).then(function(){
-        return idbPut('json','coverurl|v1|'+id,{url:winner.url,ts:Date.now()});
-      }).catch(function(){});
-      return winner.url;
-    }
-  }
-  throw new Error('封面加载失败');
+  // 首次尝试 + 配置的 coverRetries 次自动重试；文件名后缀按顺序轮换（id.jpg → _3x4.jpg → id.jpg …）
+  var delays=[0], suffixes=CFG.net.coverSuffixes;
+  for(var i=0;i<CFG.net.coverRetries;i++) delays.push(CFG.net.coverRetryDelay);
+  var winner=await JMKit.withRetry(delays, function(round){
+    return raceCoverRound(id, suffixes[round % suffixes.length]);
+  }, '封面加载失败');
+  setImageHost(winner.host);
+  coverUrlMem.set(id,winner.url);
+  warmCoverCache(winner.url).then(function(){
+    return idbPut('json','coverurl|v1|'+id,{url:winner.url,ts:Date.now()});
+  }).catch(function(){});
+  return winner.url;
 }
 /* 封面缓存：Service Worker 缓存已下载封面，再次显示直接命中缓存，每 2 天清理过期封面 */
 var COVER_SW_READY=null;
@@ -1078,26 +1177,17 @@ function signedHeaders(ts, secret, withAuth){
 function makeApiError(msg, noRetry){
   var e=new Error(msg); e.noRetry=!!noRetry; return e;
 }
-var API_TIMEOUT=8000; /* 单个域名接口超时：超时太长时弱网会连续白等四个域名，8s 足够换线路 */
-var apiHostHealth={};
-function noteApiFail(base){
-  var rec=apiHostHealth[base]||{fails:0,until:0};
-  rec.fails=Math.min(5,(rec.fails||0)+1);
-  rec.until=Date.now()+Math.min(30000,4000*Math.pow(2,rec.fails-1));
-  apiHostHealth[base]=rec;
-}
-function noteApiOk(base){ if(apiHostHealth[base]) delete apiHostHealth[base]; }
+/* 接口线路池：共用 JMKit.createHostPool（失败冷却 4s 起、最多 30s，5 次封顶） */
+var apiHostPool = JMKit.createHostPool({ baseCooldown: 4000, maxCooldown: 30000, maxFails: 5 });
+function noteApiFail(base){ apiHostPool.fail(base); }
+function noteApiOk(base){ apiHostPool.ok(base); }
 /* 成功的线路提到列表首位：下次优先使用，省掉一次试探 */
 function promoteDomain(base){
   if(!base || domains[0]===base) return;
   domains=domains.filter(function(d){return d!==base;}); domains.unshift(base);
   store.set('jm_domains',domains.join('\n'));
 }
-function orderedApiHosts(){
-  var now=Date.now(), healthy=[], cooling=[];
-  domains.forEach(function(d){ var rec=apiHostHealth[d]; if(rec && rec.until>now) cooling.push(d); else { if(rec) delete apiHostHealth[d]; healthy.push(d); } });
-  return healthy.concat(cooling);
-}
+function orderedApiHosts(){ return apiHostPool.order(domains); }
 /* 单域名尝试：签名、超时、解密、状态码判定都在这里，成功即返回解析后的信封 */
 async function apiTryHost(base, path, opts, ctrl){
   var params = opts.params || null, form = opts.form || null;
@@ -1109,7 +1199,7 @@ async function apiTryHost(base, path, opts, ctrl){
   var method='GET', body=null;
   if(form){ method='POST'; headers['Content-Type']='application/x-www-form-urlencoded'; body=encForm(form); }
   var ac = ctrl || new AbortController();
-  var timer=setTimeout(function(){ try{ac.abort();}catch(e){} }, API_TIMEOUT);
+  var timer=setTimeout(function(){ try{ac.abort();}catch(e){} }, CFG.net.apiTimeout);
   // 对冲胜出后我们会主动 abort 落败线路，那种 AbortError 不代表线路故障，不参与降权
   function hostFailed(e){ return !(e && e.noRetry) && !(e && e.name==='AbortError' && ac.jumped); }
   try {
@@ -1137,32 +1227,17 @@ async function apiTryHost(base, path, opts, ctrl){
     throw e;
   }
 }
-/* 对冲请求：先打首选线路，超过 API_HEDGE_DELAY 还没回来才同时补发第二条线路。
+/* 对冲请求：先打首选线路，超过 CFG.net.apiHedgeDelay 还没回来才同时补发第二条线路。
    正常网络下仍然只发一个请求（不会重复拉取、不会让业务接口被并发两次），线路抽风时又能秒级切走 */
-var API_HEDGE_DELAY=700;
 function apiHedge(hosts, path, opts){
-  return new Promise(function(resolve, reject){
-    var settled=false, pending=0, lastErr=null, ctrls=[], hedgeTimer=null;
-    function finishErr(e){
-      lastErr=e;
-      if(--pending<=0 && !settled){ settled=true; clearTimeout(hedgeTimer); reject(lastErr); }
-    }
-    function attempt(base){
-      var ctrl=new AbortController(); ctrls.push(ctrl); pending++;
-      apiTryHost(base, path, opts, ctrl).then(function(map){
-        if(settled) return;
-        settled=true; clearTimeout(hedgeTimer);
-        ctrls.forEach(function(c){ try{ c.jumped=true; c.abort(); }catch(e){} });
-        resolve({ map: map, base: base });
-      }).catch(function(e){ if(!settled) finishErr(e); });
-    }
-    attempt(hosts[0]);
-    if(hosts.length>1){
-      hedgeTimer=setTimeout(function(){
-        if(settled) return;
-        attempt(hosts[1]);
-      }, API_HEDGE_DELAY);
-    }
+  /* 接口对冲：首选线路超过延迟上限才补发第二条，逻辑复用 JMKit.race */
+  return JMKit.race(hosts.slice(0, 2), function(base, hi, ok, fail){
+    var ctrl=new AbortController();
+    apiTryHost(base, path, opts, ctrl).then(function(map){ ok(map); }, function(e){ fail(e); });
+    return function(){ ctrl.jumped=true; try{ ctrl.abort(); }catch(e){} };
+  }, { fallbackDelay: CFG.net.apiHedgeDelay, stopOn: function(e){ return !!(e && e.noRetry); } }).then(function(res){
+    if(res && res.value) return { map: res.value, base: res.host };
+    throw (res && res.error) || new Error('网络请求失败');
   });
 }
 async function apiRequest(path, opts){
@@ -1360,8 +1435,6 @@ var api = {
 };
 
 /* 仅保留高画质：统一输出宽度与缓存标识，避免旧的多画质分支散落各处 */
-var PAGE_TARGET_WIDTH=960;
-var PAGE_CACHE_QUALITY='high';
 async function getAlbumCached(id){
   var album=albumCache.get(id);
   if(album) return album;
@@ -1379,7 +1452,6 @@ async function getAlbumCached(id){
 
 /* 观看历史按作品合并：同一系列的多个章节只保留最近一条，解析后按本子 ID 去重 */
 var historyUniqueCache={ts:0,items:null};
-var HISTORY_CACHE_TTL=60*1000;
 function historyResetCache(){ historyUniqueCache={ts:0,items:null}; }
 async function resolveHistoryAlbum(id){
   id=String(id);
@@ -1415,7 +1487,7 @@ async function mapLimit(list, limit, fn){
   return out;
 }
 async function loadHistoryUnique(force){
-  if(!force && historyUniqueCache.items && Date.now()-historyUniqueCache.ts<HISTORY_CACHE_TTL) return historyUniqueCache.items;
+  if(!force && historyUniqueCache.items && Date.now()-historyUniqueCache.ts<CFG.cache.historyTTL) return historyUniqueCache.items;
   var rawItems=[], rawSeen=Object.create(null), prevSig='', fetched=0, total=0;
   for(var page=1; page<=50; page++){
     var d;
@@ -2165,13 +2237,13 @@ function loadPhotoHost(host, photoId, filename, onOk, onFail){
   }
   var url='https://'+host+'/media/photos/'+encodeURIComponent(photoId)+'/'+encodeURIComponent(filename);
   // 连接阶段与下载阶段分开计时：等待响应头用较短超时，开始下载后放宽，避免正常下载被误取消
-  armTimeout(HOST_CONNECT_TIMEOUT,'连接超时');
+  armTimeout(CFG.net.connectTimeout,'连接超时');
   fetch(url,{credentials:'omit',signal:ctrl.signal,cache:'no-store'}).then(async function(resp){
     if(done) return;
     if(!resp.ok) throw new Error('HTTP '+resp.status);
     var ct=(resp.headers.get('content-type')||'').toLowerCase();
     if(ct.indexOf('text/html')>=0) throw new Error('服务器返回网页而非图片');
-    armTimeout(HOST_DOWNLOAD_TIMEOUT,'下载超时');
+    armTimeout(CFG.net.downloadTimeout,'下载超时');
     var blob=await resp.blob();
     if(done) return;
     if(blob.size<512) throw new Error('图片文件无效');
@@ -2192,30 +2264,30 @@ function raceImageHosts(photoId, filename, hosts, opts){
 async function fetchPageBlob(photoId, filename, fast){
   var memKey=pageMemKey(photoId,filename);
   if(pageBlobMem.has(memKey)) return pageBlobMem.get(memKey);
-  var blobKey='page|'+PAGE_CACHE_VER+'|'+memKey;
+  var blobKey='page|'+CFG.cache.pageVer+'|'+memKey;
   try {
     var cached=await idbGet('blobs',blobKey);
     if(cached && cached.size>=512){ pageBlobMem.set(memKey,cached); return cached; }
   } catch(e){}
   var lastErr=null;
-  var retryDelays=[0,500,1200];
   // 当前阅读页走“首图快速切换”：备用线路更早启动，避免卡在慢线路上等满 1.8 秒
-  var raceOpts=fast?{fallbackDelay:HOST_FAST_FALLBACK_DELAY}:null;
-  for(var round=0; round<retryDelays.length; round++){
-    if(round>0) await new Promise(function(resolve){ setTimeout(resolve, retryDelays[round]); });
+  var raceOpts=fast?{fallbackDelay:CFG.net.fastFallbackDelay}:null;
+  var winner=await JMKit.withRetry(CFG.net.pageRetryDelays, function(){
     // 每轮都重新按线路健康度排序：刚失败的线路进入冷却，其他页面直接优先尝试健康线路
     var hosts=orderedImageHosts();
-    if(!hosts.length) break;
-    var winner=await raceImageHosts(photoId, filename, hosts, raceOpts);
-    if(winner && winner.value){
-      setImageHost(winner.host);
-      pageBlobMem.set(memKey,winner.value);
-      try{ idbPut('blobs',blobKey,winner.value).catch(function(){}); }catch(e){}
-      return winner.value;
-    }
-    if(winner && winner.error) lastErr=winner.error;
-  }
-  throw new Error('图片加载失败'+((lastErr&&lastErr.message)?('：'+lastErr.message):''));
+    if(!hosts.length) return null;
+    return raceImageHosts(photoId, filename, hosts, raceOpts).then(function(w){
+      if(w && w.value) return w;
+      if(w && w.error) lastErr=w.error;
+      return null;
+    });
+  }, '图片加载失败').catch(function(){
+    throw new Error('图片加载失败'+((lastErr&&lastErr.message)?('：'+lastErr.message):''));
+  });
+  setImageHost(winner.host);
+  pageBlobMem.set(memKey,winner.value);
+  try{ idbPut('blobs',blobKey,winner.value).catch(function(){}); }catch(e){}
+  return winner.value;
 }
 
 var decodeWorker=null, decodeWorkerBroken=false, decodeWorkerSeq=0, decodeWaiters={};
@@ -2664,12 +2736,12 @@ function nextChapterBtnHTML(extraClass){
     +'<button class="tool-btn pink reader-next-btn" onclick="readerNextChapter()">下一话</button></div>';
 }
 /* 模糊预览：每页只留约 1~3KB 的极小缩略图，回收后先用它顶住画面，加载完成再换成清晰图 */
-var pagePreviewMem=new Map(), PAGE_PREVIEW_MAX=240;
+var pagePreviewMem=new Map();
 function pagePreviewKey(pid,filename){ return pid+'|'+filename; }
 function rememberPagePreview(key,url){
   if(!key || !url) return;
   pagePreviewMem.set(key,url);
-  while(pagePreviewMem.size>PAGE_PREVIEW_MAX) pagePreviewMem.delete(pagePreviewMem.keys().next().value);
+  while(pagePreviewMem.size>CFG.cache.previewMax) pagePreviewMem.delete(pagePreviewMem.keys().next().value);
 }
 function pagePreviewOf(r,index){
   if(!r || !r.images || index<0 || index>=r.images.length) return '';
@@ -2704,7 +2776,7 @@ function unloadPageForReader(r,index){
 }
 function recycleLoadedPages(r){
   if(!r || !r.loaded || !r.loaded.size || !r.images || !r.images.length) return;
-  var lo=r.pageIdx-READER_KEEP_BACK, hi=r.pageIdx+READER_KEEP_AHEAD;
+  var lo=r.pageIdx-CFG.reader.keepBack, hi=r.pageIdx+CFG.reader.keepAhead;
   var remove=[], holdYoung=false;
   // 几何兜底只在条漫（纵向）模式生效：单页模式是横向 scroll-snap 轨道，所有槽的 offsetTop 都是 0，
   // 用它判定会把每一页都当成“在视口内”，超出窗口的页就永远回收不掉（内存线性上涨）
@@ -2729,19 +2801,17 @@ function recycleLoadedPages(r){
     r.holdRecycleTimer=setTimeout(function(){
       r.holdRecycleTimer=null;
       if(reader===r && !r.loadingChapter) recycleLoadedPages(r);
-    }, RECYCLE_MIN_AGE+80);
+    }, CFG.reader.recycleMinAge+80);
   }
 }
 /* 内存回收节流：滑动过程中不逐页删除 DOM，攒到 450ms 的间隙批量回收，兼顾内存与顺滑 */
-var RECYCLE_DELAY=450;
-var RECYCLE_MIN_AGE=1200; /* 视口内页面被保护后的复核间隔 */
 function scheduleRecycle(r){
   if(!r || r.recycleTimer) return;
   r.recycleTimer=setTimeout(function(){
     r.recycleTimer=null;
     if(reader!==r || r.loadingChapter) return;
     recycleLoadedPages(r);
-  }, RECYCLE_DELAY);
+  }, CFG.reader.recycleDelay);
 }
 function updateReaderChrome(r){
   if(!r) return;
@@ -3022,7 +3092,7 @@ function onReaderIdle(r){
   ensureReaderWindow(r);
   recycleLoadedPages(r);
 }
-function tileCacheKey(pid,filename){ return 'tiles|'+PAGE_CACHE_VER+'|'+pid+'|'+filename+'|'+PAGE_CACHE_QUALITY; }
+function tileCacheKey(pid,filename){ return 'tiles|'+CFG.cache.pageVer+'|'+pid+'|'+filename+'|'+CFG.cache.pageQuality; }
 async function loadCachedTiles(key){
   try {
     var rec=await idbGet('blobs',key);
@@ -3049,7 +3119,6 @@ function saveCachedTiles(key,decoded){
 }
 function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
 var decodeActive=0, decodeLazyActive=0, decodeNowQueue=[], decodeLazyQueue=[], decodeLazyTimer=null;
-var DECODE_CONCURRENCY=2, DECODE_LAZY_CONCURRENCY=1, DECODE_LAZY_DELAY=60;
 /* 解码调度：当前页任务的解码优先进入解码槽；预读页面只有在解码线程空闲时才占用，且用户正在滑动时继续让位 */
 function withDecodeSlot(task, opts){
   opts=opts||{};
@@ -3072,22 +3141,17 @@ function startDecodeEntry(entry){
 }
 function scheduleLazyDecode(delay){
   if(decodeLazyTimer || !decodeLazyQueue.length) return;
-  decodeLazyTimer=setTimeout(function(){ decodeLazyTimer=null; pumpDecodeSlots(); }, delay||DECODE_LAZY_DELAY);
+  decodeLazyTimer=setTimeout(function(){ decodeLazyTimer=null; pumpDecodeSlots(); }, delay||CFG.reader.decodeLazyDelay);
 }
 function pumpDecodeSlots(){
-  while(decodeActive<DECODE_CONCURRENCY && decodeNowQueue.length) startDecodeEntry(decodeNowQueue.shift());
+  while(decodeActive<CFG.reader.decodeConcurrency && decodeNowQueue.length) startDecodeEntry(decodeNowQueue.shift());
   if(!decodeLazyQueue.length || decodeNowQueue.length) return;
   // 预读解码常驻 1 条：滑动时也保持在后台把后面的页面解码好，同时始终留一个解码槽给当前页
-  if(decodeLazyActive>=DECODE_LAZY_CONCURRENCY || decodeActive>=DECODE_CONCURRENCY){ scheduleLazyDecode(); return; }
+  if(decodeLazyActive>=CFG.reader.decodeLazyConcurrency || decodeActive>=CFG.reader.decodeConcurrency){ scheduleLazyDecode(); return; }
   startDecodeEntry(decodeLazyQueue.shift());
-  if(decodeLazyQueue.length) scheduleLazyDecode(DECODE_LAZY_DELAY*2);
+  if(decodeLazyQueue.length) scheduleLazyDecode(CFG.reader.decodeLazyDelay*2);
 }
-var PAGE_LOAD_CONCURRENCY=5;
-var PAGE_LOAD_CONCURRENCY_FAST=9;
 /* 非对称窗口：往前方要够远（甩动时下一屏在视口外就已备好），往身后只留一点点（读过的页不必常驻） */
-var READER_WINDOW_BACK=3, READER_WINDOW_AHEAD=5; /* 加载窗口：前方 5 页、身后 3 页 */
-var READER_KEEP_BACK=3, READER_KEEP_AHEAD=5;     /* 常驻窗口：前方 5 页 + 当前页 + 身后 3 页 = 最多 9 页，离开即回收 */
-var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
 /* 内存占用显示：手动开关（工具栏按钮），关掉后不跑任何定时任务 */
 var memHudTimer=0;
 function memHudOn(){ return store.get('jm_mem_hud','0')==='1'; }
@@ -3131,7 +3195,7 @@ window.toggleMemHud=function(){
   if(reader) toast(memHudOn()?'已开启内存显示':'已关闭内存显示');
 };
 function readerPageUrgent(r, index){
-  return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
+  return !!r && index>=r.pageIdx-CFG.reader.urgentBack && index<=r.pageIdx+CFG.reader.urgentAhead;
 }
 function ensurePageQueue(r){
   if(!r) return;
@@ -3143,8 +3207,8 @@ function ensureReaderWindow(r){
   if(!r || !r.images || !r.images.length || r.loadingChapter) return;
   ensurePageQueue(r);
   var n=r.images.length;
-  // 加载窗口为非对称配置（前方 READER_WINDOW_AHEAD 页、身后 READER_WINDOW_BACK 页），不随速度变化
-  var lo=Math.max(0, r.pageIdx-READER_WINDOW_BACK), hi=Math.min(n-1, r.pageIdx+READER_WINDOW_AHEAD);
+  // 加载窗口为非对称配置（前方 CFG.reader.windowAhead 页、身后 CFG.reader.windowBack 页），不随速度变化
+  var lo=Math.max(0, r.pageIdx-CFG.reader.windowBack), hi=Math.min(n-1, r.pageIdx+CFG.reader.windowAhead);
   // 滑出窗口仍在排队的页面直接取消排队，等以后滑回来再按需加载，避免后台把整本漫画下载完
   if(r.pageQueue.length){
     var kept=[];
@@ -3163,8 +3227,8 @@ function ensureReaderWindow(r){
   }
   // 当前页 → 下一页 → 上一页 → 向前预读 → 向后预读：当前页优先，其余按距离由近到远
   addPage(r.pageIdx); addPage(r.pageIdx+1); addPage(r.pageIdx-1);
-  for(var d=2; d<=READER_WINDOW_AHEAD; d++) addPage(r.pageIdx+d);
-  for(var b=2; b<=READER_WINDOW_BACK; b++) addPage(r.pageIdx-b);
+  for(var d=2; d<=CFG.reader.windowAhead; d++) addPage(r.pageIdx+d);
+  for(var b=2; b<=CFG.reader.windowBack; b++) addPage(r.pageIdx-b);
   pumpPageQueue(r);
 }
 function pumpPageQueue(r){
@@ -3172,9 +3236,9 @@ function pumpPageQueue(r){
   // 页面切到后台时暂停启动新的下载，回到前台再由 ensureReaderWindow 恢复
   if(document.visibilityState==='hidden') return;
   ensurePageQueue(r);
-  var limit=PAGE_LOAD_CONCURRENCY;
+  var limit=CFG.reader.loadConcurrency;
   // 快速滑动时临时放开并发，让预读追得上手指；静止后回到常规并发，避免长时间占用过多连接
-  if(r.scrolling && (r.scrollSpeed||0)>1200) limit=PAGE_LOAD_CONCURRENCY_FAST;
+  if(r.scrolling && (r.scrollSpeed||0)>1200) limit=CFG.reader.loadConcurrencyFast;
   while(r.pageActive<limit && r.pageQueue.length){
     var index=r.pageQueue.shift();
     if(index<0 || index>=r.images.length || r.loaded.has(index) || !r.pending.has(index)) continue;
@@ -3227,14 +3291,14 @@ async function loadPageForReader(r,index,gen){
       // 当前页附近的任务优先解码，预读页面等解码线程空闲再占用；切页、滑出窗口或切后台时直接放弃解码
       decoded=await withDecodeSlot(function(){
         if(reader!==r || r.generation!==gen || document.visibilityState==='hidden') return Promise.resolve(null);
-        return decodePageToTiles(blob, num, PAGE_TARGET_WIDTH);
+        return decodePageToTiles(blob, num, CFG.reader.targetWidth);
       }, {
         lazy:!readerPageUrgent(r, index),
         check:function(){
           if(reader!==r || r.generation!==gen) return false;
           if(document.visibilityState==='hidden') return false;
           if(r.loaded.has(index)) return false;
-          return index>=r.pageIdx-READER_KEEP_BACK && index<=r.pageIdx+READER_KEEP_AHEAD;
+          return index>=r.pageIdx-CFG.reader.keepBack && index<=r.pageIdx+CFG.reader.keepAhead;
         }
       });
       if(!decoded) return;
