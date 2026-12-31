@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231090058">
+<meta name="app-version" content="20261231090445">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -68,6 +68,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .section-title:first-child{margin-top:4px;}
 .tool-btn{display:block;width:100%;min-height:46px;margin:6px 0;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--cyan);font-size:15px;font-weight:600;line-height:1.35;text-align:center;}
 .tool-btn:active{background:var(--card2);}
+/* 选中态用配色高亮表示，不在文字后面追加对勾字符 */
+.tool-btn.on{border-color:var(--cyan);background:var(--accent-soft);color:var(--cyan);font-weight:800;box-shadow:inset 0 0 0 1px var(--cyan);}
 .tool-btn.yellow{color:var(--yellow);}
 .tool-btn.pink{color:var(--pink);}
 .tool-btn.red{color:var(--red);}
@@ -1885,7 +1887,7 @@ function renderCategory(seq,p){
   if(!keepTime){ catState.time='all'; catState.order='mr'; }
   catState.cid=cid; catState.name=String(p.name||catState.cid);
   var html='<div class="section-title">分类：'+esc(catState.name)+'</div><div class="section-title">时间范围</div>';
-  CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'')+'</button>'; });
+  CAT_TIME_RANGES.forEach(function(t){ var on=(t[1]!=='all' && catState.time===t[1]); html+='<button class="tool-btn'+(on?' on':'')+'" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+'</button>'; });
   html+='<div class="section-title">排序方式</div>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mr\')">最新</button>'
     +'<button class="tool-btn" onclick="openCategoryList(\'mv\')">最多浏览</button>'
@@ -1896,7 +1898,7 @@ function renderCategory(seq,p){
 function refreshCatTimeUI(){
   CAT_TIME_RANGES.forEach(function(t){
     var el=$('catTime_'+t[1]);
-    if(el) el.textContent=t[0]+(t[1]!=='all' && catState.time===t[1]?'  ✓':'');
+    if(el){ el.textContent=t[0]; if(t[1]!=='all' && catState.time===t[1]) el.classList.add('on'); else el.classList.remove('on'); }
   });
 }
 /* 点时间范围立刻生效：先更新选中标记，再直接带着这个时间条件打开分类列表（此前只改勾不跳转，点了像没反应） */
@@ -2255,7 +2257,7 @@ function renderTheme(seq){
     return '<button type="button" class="theme-card'+(on?' on':'')+'" onclick="setTheme(\''+id+'\')">'
       +'<div class="theme-preview '+preview+'"><span></span><span></span><span></span></div>'
       +'<div class="theme-meta"><div class="theme-name">'+esc(name)+(on?'<em>当前使用</em>':'')+'</div><div class="theme-desc">'+esc(desc)+'</div></div>'
-      +'<div class="theme-check">'+(on?'✓':'')+'</div></button>';
+      +'<div class="theme-check"></div></button>';
   }
   $view.innerHTML='<div class="section-title">主题选择</div>'
     +'<div class="gate-note">主题会应用到首页、设置和阅读器，并保存在本机。</div>'
