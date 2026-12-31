@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231090445">
+<meta name="app-version" content="20261231091249">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -55,10 +55,11 @@ html,body{margin:0;padding:0;height:100%;background:var(--bg);color:var(--white)
 body{overflow-x:hidden;}
 button,input,select{font-family:inherit;}
 button{cursor:pointer;}
+button:focus,button:focus-visible{outline:none;}
+button:active{filter:none!important;}
 .hidden{display:none!important;}
 #appHeader{position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:6px;padding:calc(6px + env(safe-area-inset-top)) 8px 6px;background:var(--header-bg);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-bottom:1px solid var(--header-line);}
 #appHeader .navbtn{width:42px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--cyan);font-size:23px;line-height:1;display:flex;align-items:center;justify-content:center;flex:none;padding:0;}
-#appHeader .navbtn:active{background:var(--card2);}
 #headerTitle{flex:1;min-width:0;text-align:center;font-size:16px;font-weight:700;color:var(--white);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px;}
 #view{padding:8px 14px calc(26px + env(safe-area-inset-bottom));max-width:760px;margin:0 auto;}
 body.reader-mode{overflow:hidden;}
@@ -67,18 +68,12 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .section-title{color:var(--yellow);font-size:15px;font-weight:700;margin:14px 2px 6px;}
 .section-title:first-child{margin-top:4px;}
 .tool-btn{display:block;width:100%;min-height:46px;margin:6px 0;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--cyan);font-size:15px;font-weight:600;line-height:1.35;text-align:center;}
-.tool-btn:active{background:var(--card2);}
-/* 选中态用配色高亮表示，不在文字后面追加对勾字符 */
-.tool-btn.on{border-color:var(--cyan);background:var(--accent-soft);color:var(--cyan);font-weight:800;box-shadow:inset 0 0 0 1px var(--cyan);}
 .tool-btn.yellow{color:var(--yellow);}
 .tool-btn.pink{color:var(--pink);}
 .tool-btn.red{color:var(--red);}
 .tool-btn:disabled{opacity:.45;}
 .tool-btn.refresh-btn{background:var(--cyan);border-color:var(--cyan);color:var(--bg);font-weight:800;letter-spacing:.5px;box-shadow:0 4px 12px var(--accent-soft2);}
-.tool-btn.refresh-btn:active{background:var(--cyan);filter:brightness(.92);box-shadow:0 2px 6px var(--accent-soft2);}
 .theme-card{display:flex;align-items:center;gap:12px;width:100%;margin:8px 0;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--white);text-align:left;}
-.theme-card.on{border-color:var(--cyan);box-shadow:0 0 0 2px var(--accent-soft);}
-.theme-card:active{background:var(--card2);}
 .theme-preview{flex:none;width:56px;height:56px;border-radius:10px;border:1px solid var(--line2);display:flex;flex-direction:column;justify-content:flex-end;gap:4px;padding:7px;overflow:hidden;}
 .theme-preview.dark{background:#071521;}
 .theme-preview.pink{background:#FFF5F8;}
@@ -91,10 +86,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .theme-preview.pink span:nth-child(3){width:50%;background:#B98A9B;}
 .theme-meta{flex:1;min-width:0;}
 .theme-name{font-size:15px;font-weight:700;color:var(--white);}
-.theme-name em{font-style:normal;font-size:11px;font-weight:600;color:var(--cyan);margin-left:6px;padding:2px 6px;border-radius:999px;background:var(--accent-soft);}
+.theme-name em{font-style:normal;font-size:11px;font-weight:600;color:var(--cyan);margin-left:6px;}
 .theme-desc{font-size:12px;color:var(--gray);line-height:1.45;margin-top:4px;}
-.theme-check{flex:none;width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);color:var(--cyan);font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center;}
-.theme-card.on .theme-check{border-color:var(--cyan);background:var(--accent-soft);}
 .info-card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;}
 .gray-text{color:var(--gray);}
 .small{font-size:12.5px;line-height:1.5;}
@@ -124,7 +117,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .cover-wrap img{position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block;background:transparent;}
 .cover-wrap .no-img{display:none;}
 .album-card{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;margin:6px 0;background:var(--card);border:1px solid var(--line);border-radius:12px;cursor:pointer;}
-.album-card:active{background:var(--card2);}
 .album-card .cover-wrap{width:82px;height:110px;}
 .album-info{flex:1;min-width:0;}
 .album-id{font-size:13px;color:var(--gray);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
@@ -154,7 +146,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .modal .actions button{background:transparent;border:none;padding:10px 12px;font-size:14px;font-weight:700;border-radius:8px;}
 .modal .actions .cancel{color:var(--gray);}
 .modal .actions .ok{color:var(--cyan);}
-.modal .actions button:active{background:var(--card2);}
 
 /* Reader — Nyora Web style */
 .reader-root{position:fixed;inset:0;height:var(--app-height,100%);z-index:100;overflow:hidden;background:var(--bg);color:var(--white);touch-action:pan-x pan-y;
@@ -195,8 +186,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-title .t-chapter{font-size:16px;font-weight:500;color:var(--ny-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .reader-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:42px;height:42px;padding:0;border-radius:50%;border:0;background:transparent;color:var(--ny-accent);cursor:pointer;transition:background .15s,color .15s;}
 .reader-btn svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;}
-.reader-btn.on{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1px currentColor;}
-.reader-btn:active{opacity:.58;}
 /* 内存占用浮窗：只在手动打开时显示，固定左上角，等宽数字避免跳动 */
 .mem-hud{position:absolute;left:10px;top:64px;z-index:9;pointer-events:none;padding:7px 10px;border-radius:10px;border:1px solid var(--ny-line);background:rgba(20,18,22,.78);color:#fff;font-size:11.5px;line-height:1.6;font-variant-numeric:tabular-nums;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);max-width:210px;}
 .mem-hud b{color:var(--ny-accent);font-weight:700;}
@@ -204,7 +193,6 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-btn:disabled{opacity:.32;}
 .reader-bar.bottom{bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(460px,calc(100% - 32px));padding:6px 10px;gap:8px;border-radius:10px;border:1px solid var(--ny-line);background:var(--reader-bar-bg2);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);}
 .reader-counter{flex:0 0 auto;min-width:76px;text-align:center;padding:8px 12px;border-radius:7px;border:0;background:var(--accent-soft);color:var(--ny-accent);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;}
-.reader-counter:active{background:var(--accent-soft2);}
 .reader-slider{flex:1 1 auto;min-width:56px;-webkit-appearance:none;appearance:none;height:26px;margin:0;padding:0;background:transparent;outline:none;touch-action:pan-x;}
 .reader-slider::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(90deg,var(--ny-accent) 0,var(--ny-accent) var(--p,0%),var(--ny-line2) var(--p,0%),var(--ny-line2) 100%);}
 .reader-slider::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:18px;height:18px;margin-top:-7px;border-radius:50%;background:var(--ny-accent);border:0;}
@@ -247,10 +235,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .ny-value{color:var(--ny-accent);font-size:13px;font-weight:600;}
 .ny-seg{display:flex;gap:6px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px;}
 .ny-seg button{flex:1;min-height:38px;padding:0 6px;border-radius:7px;border:0;background:transparent;color:var(--gray);font-size:14px;font-weight:600;white-space:nowrap;}
-.ny-seg button.on{background:var(--ny-accent);color:var(--ny-on-accent);}
 .ny-range{width:100%;height:28px;accent-color:var(--ny-accent);}
 .ny-chapter-item{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;padding:13px 12px;border:1px solid var(--line);border-radius:9px;background:transparent;color:var(--white);font-size:14px;text-align:left;margin-bottom:8px;}
-.ny-chapter-item.on{border-color:var(--ny-accent);color:var(--ny-accent);background:var(--accent-soft3);}
 .ny-chapter-item .num{color:var(--gray);font-size:12px;flex:none;}
 @media (max-width:760px){
   .reader-bar.top{gap:8px;}
@@ -2257,7 +2243,7 @@ function renderTheme(seq){
     return '<button type="button" class="theme-card'+(on?' on':'')+'" onclick="setTheme(\''+id+'\')">'
       +'<div class="theme-preview '+preview+'"><span></span><span></span><span></span></div>'
       +'<div class="theme-meta"><div class="theme-name">'+esc(name)+(on?'<em>当前使用</em>':'')+'</div><div class="theme-desc">'+esc(desc)+'</div></div>'
-      +'<div class="theme-check"></div></button>';
+      +'</button>';
   }
   $view.innerHTML='<div class="section-title">主题选择</div>'
     +'<div class="gate-note">主题会应用到首页、设置和阅读器，并保存在本机。</div>'
