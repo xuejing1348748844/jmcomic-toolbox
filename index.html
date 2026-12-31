@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231142030">
+<meta name="app-version" content="20261231142719">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -2893,6 +2893,7 @@ async function renderReader(seq, p){
       backHash:(lastPrevRoutePath==='/detail' && lastPrevRouteHash)?lastPrevRouteHash:''
     };
     reader=r;
+    readerPerfStart();
     buildReaderShell(r);
     await openChapter(r,startCh,startPg,true);
   } catch(e){
@@ -3507,22 +3508,87 @@ function saveCachedTiles(key,decoded){
   } catch(e){}
 }
 function revokeDecodedTiles(decoded){ if(!decoded||!decoded.tiles) return; decoded.tiles.forEach(function(t){ try{URL.revokeObjectURL(t.url);}catch(e){} }); }
+/* ----------------------------- 阅读器只读性能埋点（方案1：零行为改动） -----------------------------
+   只记录耗时与计数，不改动任何调度、窗口、滚动、回收逻辑。浏览器控制台可用 __jmReaderPerf() 查看，
+   __jmReaderPerf(true) 查看后清零；结果用于定位热点，不参与业务逻辑。 */
+var perfNow=(window.performance && typeof window.performance.now==='function')?function(){ return window.performance.now(); }:function(){ return Date.now(); };
+var readerPerf={
+  frames:[], frameLast:0, raf:0,
+  winCalls:0, winMs:0, winMax:0,
+  visCalls:0, visMs:0, visMax:0,
+  scrollCalls:0, scrollMs:0, scrollMax:0,
+  cacheReads:0, cacheHit:0, cacheMiss:0, cacheReadMs:0, cacheReadMax:0,
+  tilesCalls:0, tilesMs:0, tilesMax:0,
+  decodeNow:0, decodeLazy:0, decodeDiscard:0, decodeWaitMs:0, decodeWaitMax:0, decodeExecMs:0, decodeExecMax:0
+};
+function readerPerfReset(){
+  var p=readerPerf;
+  p.frames=[]; p.frameLast=0;
+  p.winCalls=0; p.winMs=0; p.winMax=0;
+  p.visCalls=0; p.visMs=0; p.visMax=0;
+  p.scrollCalls=0; p.scrollMs=0; p.scrollMax=0;
+  p.cacheReads=0; p.cacheHit=0; p.cacheMiss=0; p.cacheReadMs=0; p.cacheReadMax=0;
+  p.tilesCalls=0; p.tilesMs=0; p.tilesMax=0;
+  p.decodeNow=0; p.decodeLazy=0; p.decodeDiscard=0; p.decodeWaitMs=0; p.decodeWaitMax=0; p.decodeExecMs=0; p.decodeExecMax=0;
+}
+function readerPerfStart(){
+  if(readerPerf.raf) return;
+  readerPerf.frameLast=0;
+  try{ readerPerf.raf=requestAnimationFrame(readerPerfTick); }catch(e){ readerPerf.raf=0; }
+}
+function readerPerfTick(ts){
+  if(!reader){ readerPerf.raf=0; readerPerf.frameLast=0; return; }
+  var now=(typeof ts==='number')?ts:perfNow();
+  var last=readerPerf.frameLast;
+  if(last){
+    var dt=now-last;
+    if(dt>0 && dt<2000){
+      readerPerf.frames.push(dt);
+      if(readerPerf.frames.length>900) readerPerf.frames.shift();
+    }
+  }
+  readerPerf.frameLast=now;
+  readerPerf.raf=requestAnimationFrame(readerPerfTick);
+}
+function readerPerfRound(v){ return Math.round(v*100)/100; }
+function readerPerfSummary(){
+  var p=readerPerf;
+  var fr=p.frames.slice().sort(function(a,b){ return a-b; });
+  var fsum=0, over25=0, over41=0;
+  for(var i=0;i<fr.length;i++){ fsum+=fr[i]; if(fr[i]>25) over25++; if(fr[i]>41.7) over41++; }
+  function pct(q){ if(!fr.length) return 0; var idx=Math.min(fr.length-1,Math.max(0,Math.floor((fr.length-1)*q))); return readerPerfRound(fr[idx]); }
+  function avg(sum,n){ return n?readerPerfRound(sum/n):0; }
+  return {
+    frames:{count:fr.length, avgMs:avg(fsum,fr.length), p50Ms:pct(0.5), p95Ms:pct(0.95), p99Ms:pct(0.99), maxMs:pct(1), over25ms:over25, over41ms:over41},
+    ensureReaderWindow:{calls:p.winCalls, totalMs:readerPerfRound(p.winMs), avgMs:avg(p.winMs,p.winCalls), maxMs:readerPerfRound(p.winMax)},
+    updateVisiblePage:{calls:p.visCalls, totalMs:readerPerfRound(p.visMs), avgMs:avg(p.visMs,p.visCalls), maxMs:readerPerfRound(p.visMax)},
+    onReaderScroll:{calls:p.scrollCalls, totalMs:readerPerfRound(p.scrollMs), avgMs:avg(p.scrollMs,p.scrollCalls), maxMs:readerPerfRound(p.scrollMax)},
+    tileCache:{reads:p.cacheReads, hits:p.cacheHit, misses:p.cacheMiss, hitRatePct:p.cacheReads?Math.round(p.cacheHit/p.cacheReads*1000)/10:0, totalMs:readerPerfRound(p.cacheReadMs), avgMs:avg(p.cacheReadMs,p.cacheReads), maxMs:readerPerfRound(p.cacheReadMax)},
+    renderPageTiles:{calls:p.tilesCalls, totalMs:readerPerfRound(p.tilesMs), avgMs:avg(p.tilesMs,p.tilesCalls), maxMs:readerPerfRound(p.tilesMax)},
+    decode:{nowCount:p.decodeNow, lazyCount:p.decodeLazy, discarded:p.decodeDiscard, waitAvgMs:avg(p.decodeWaitMs,p.decodeNow+p.decodeLazy), waitMaxMs:readerPerfRound(p.decodeWaitMax), execAvgMs:avg(p.decodeExecMs,p.decodeNow+p.decodeLazy), execMaxMs:readerPerfRound(p.decodeExecMax), active:decodeActive, nowQueue:decodeNowQueue.length, lazyQueue:decodeLazyQueue.length}
+  };
+}
+window.__jmReaderPerf=function(reset){ var out=readerPerfSummary(); if(reset) readerPerfReset(); return out; };
 var decodeActive=0, decodeLazyActive=0, decodeNowQueue=[], decodeLazyQueue=[], decodeLazyTimer=null;
 /* 解码调度：当前页任务的解码优先进入解码槽；预读页面只有在解码线程空闲时才占用，且用户正在滑动时继续让位 */
 function withDecodeSlot(task, opts){
   opts=opts||{};
   return new Promise(function(resolve,reject){
-    var entry={task:task, resolve:resolve, reject:reject, check:opts.check||null, lazy:!!opts.lazy};
+    var entry={task:task, resolve:resolve, reject:reject, check:opts.check||null, lazy:!!opts.lazy, at:perfNow()};
     (opts.lazy?decodeLazyQueue:decodeNowQueue).push(entry);
     pumpDecodeSlots();
   });
 }
 function startDecodeEntry(entry){
   // 真正开工前再确认一次：页面已经切走或已滑出窗口的任务直接丢弃，不浪费解码 CPU
-  if(entry.check && !entry.check()){ entry.resolve(null); return; }
+  if(entry.check && !entry.check()){ readerPerf.decodeDiscard++; entry.resolve(null); return; }
+  var startedAt=perfNow();
+  if(entry.at){ var w=startedAt-entry.at; if(w>=0){ readerPerf.decodeWaitMs+=w; if(w>readerPerf.decodeWaitMax) readerPerf.decodeWaitMax=w; } }
+  if(entry.lazy) readerPerf.decodeLazy++; else readerPerf.decodeNow++;
   decodeActive++;
   if(entry.lazy) decodeLazyActive++;
   Promise.resolve().then(entry.task).then(entry.resolve,entry.reject).finally(function(){
+    var d=perfNow()-startedAt; readerPerf.decodeExecMs+=d; if(d>readerPerf.decodeExecMax) readerPerf.decodeExecMax=d;
     decodeActive--;
     if(entry.lazy) decodeLazyActive=Math.max(0,decodeLazyActive-1);
     pumpDecodeSlots();
@@ -4039,6 +4105,53 @@ window.addEventListener('unhandledrejection', function(ev){
 });
 window.__jmErrLog=function(){ return JMErrorLog.list(); };
 window.__jmNet={ request:function(path,opts){ return apiRequest(path, opts||{}); }, scope:apiScope, dedupe:apiDedupe, breaker:apiBreaker };
+
+/* 阅读器只读埋点包装：仅统计耗时，不改变入参、返回值、异常抛出与任何调度逻辑 */
+(function(){
+  function addSync(sumKey, maxKey, callsKey, ms, p){ p[callsKey]++; p[sumKey]+=ms; if(ms>p[maxKey]) p[maxKey]=ms; }
+  var rawEnsure=ensureReaderWindow;
+  ensureReaderWindow=function(r){
+    var t=perfNow();
+    try{ return rawEnsure(r); }
+    finally{ addSync('winMs','winMax','winCalls',perfNow()-t,readerPerf); }
+  };
+  var rawVis=updateVisiblePage;
+  updateVisiblePage=function(r){
+    var t=perfNow();
+    try{ return rawVis(r); }
+    finally{ addSync('visMs','visMax','visCalls',perfNow()-t,readerPerf); }
+  };
+  var rawScroll=onReaderScroll;
+  onReaderScroll=function(){
+    var t=perfNow();
+    try{ return rawScroll.apply(this, arguments); }
+    finally{ addSync('scrollMs','scrollMax','scrollCalls',perfNow()-t,readerPerf); }
+  };
+  var rawCache=loadCachedTiles;
+  loadCachedTiles=function(key){
+    var t=perfNow(), p=readerPerf;
+    function done(hit){
+      var d=perfNow()-t;
+      p.cacheReads++; p.cacheReadMs+=d; if(d>p.cacheReadMax) p.cacheReadMax=d;
+      if(hit) p.cacheHit++; else p.cacheMiss++;
+    }
+    var ret;
+    try{ ret=rawCache(key); }
+    catch(e){ done(false); throw e; }
+    if(ret && typeof ret.then==='function') return ret.then(function(v){ done(!!v); return v; }, function(e){ done(false); throw e; });
+    done(!!ret); return ret;
+  };
+  var rawTiles=renderPageTiles;
+  renderPageTiles=function(r,index,decoded,gen){
+    var t=perfNow(), p=readerPerf;
+    function done(){ var d=perfNow()-t; p.tilesCalls++; p.tilesMs+=d; if(d>p.tilesMax) p.tilesMax=d; }
+    var ret;
+    try{ ret=rawTiles(r,index,decoded,gen); }
+    catch(e){ done(); throw e; }
+    if(ret && typeof ret.then==='function') return ret.then(function(v){ done(); return v; }, function(e){ done(); throw e; });
+    done(); return ret;
+  };
+})();
 
 /* ----------------------------- 启动 ----------------------------- */
 /* 只读诊断钩子：自动化测试与线上排障用，不参与任何业务逻辑 */
