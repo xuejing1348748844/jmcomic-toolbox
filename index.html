@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231141129">
+<meta name="app-version" content="20261231142030">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -668,7 +668,29 @@ var JMKit = (function(){
     function getResult(){ return lastResult; }
     return { define: define, action: action, mount: mount, show: show, hide: hide, run: run, getResult: getResult, level: function(){ return level; } };
   }
-  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry, createMenu: createMenu, createDedupe: createDedupe, createScope: createScope, createBreaker: createBreaker, createErrorLog: createErrorLog };
+  /* ---- 数据防御：接口字段缺失 / 类型异常时的安全转换 ---- */
+  function asText(v){
+    if(v===null || v===undefined) return '';
+    if(typeof v==='string') return v==='null'?'':v;
+    if(typeof v==='number') return isFinite(v)?String(v):'';
+    if(typeof v==='boolean') return String(v);
+    if(Array.isArray(v)) return v.map(asText).filter(function(x){ return !!x; }).join(', ');
+    if(typeof v==='object'){
+      if(v.name!==undefined) return asText(v.name);
+      if(v.title!==undefined) return asText(v.title);
+      if(v.id!==undefined) return asText(v.id);
+      return '';
+    }
+    return String(v);
+  }
+  function asInt(v, def){
+    var n=parseInt(v,10);
+    return isFinite(n)?n:(def===undefined?0:def);
+  }
+  function asArray(v){ return Array.isArray(v)?v:[]; }
+  function asObj(v){ return (v && typeof v==='object' && !Array.isArray(v))?v:{}; }
+  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry, createMenu: createMenu, createDedupe: createDedupe, createScope: createScope, createBreaker: createBreaker, createErrorLog: createErrorLog,
+    asText: asText, asInt: asInt, asArray: asArray, asObj: asObj };
 })();
 var CFG = JMKit.config;
 var JMKitMenu = JMKit.createMenu();
@@ -677,6 +699,8 @@ var apiDedupe = JMKit.createDedupe();
 var apiScope = JMKit.createScope();
 var apiBreaker = JMKit.createBreaker({ failThreshold: 8, windowMs: 20000, cooldownMs: 20000 });
 var JMErrorLog = JMKit.createErrorLog(50);
+/* 数据防御工具别名：渲染层字段统一安全转换，异常字段不再导致整页报错 */
+var asText=JMKit.asText, asInt=JMKit.asInt, asArray=JMKit.asArray, asObj=JMKit.asObj;
 /* 主题：默认淡粉色，可切换为深色蓝；选择结果保存在本机并应用到整个工具箱与阅读器 */
 var THEME_NAMES={dark:'深色蓝', pink:'淡粉色'};
 function normTheme(t){ return String(t||'').toLowerCase()==='dark'?'dark':'pink'; }
@@ -702,20 +726,22 @@ initTheme();
 
 /* 本地持久缓存：IndexedDB 存原图与已处理分片，localStorage 存详情/章节元数据，继续阅读无需重新联网和解码 */
 var pageBlobMem=new Map();
-var idbPromise=null;
+var idbPromise=null, idbBrokenAt=0, IDB_RETRY_GAP=5000;
 function idbOpen(){
   if(idbPromise) return idbPromise;
+  // IndexedDB 不可用（无痕模式/被禁用/打开失败）时短暂退避，避免每次读写都重试卡顿；5 秒后再尝试恢复
+  if(idbBrokenAt && Date.now()-idbBrokenAt<IDB_RETRY_GAP) return Promise.reject(new Error('缓存暂不可用'));
   idbPromise=new Promise(function(resolve,reject){
     try {
       if(!window.indexedDB) throw new Error('no indexedDB');
       var req=indexedDB.open('jmcomic_toolbox_cache',1);
       req.onupgradeneeded=function(){ var db=req.result; if(!db.objectStoreNames.contains('blobs')) db.createObjectStore('blobs'); if(!db.objectStoreNames.contains('json')) db.createObjectStore('json'); };
-      req.onsuccess=function(){ resolve(req.result); };
+      req.onsuccess=function(){ idbBrokenAt=0; resolve(req.result); };
       req.onerror=function(){ reject(req.error||new Error('idb open fail')); };
       req.onblocked=function(){ reject(new Error('idb blocked')); };
     } catch(e){ reject(e); }
   });
-  idbPromise.catch(function(){ idbPromise=null; });
+  idbPromise.catch(function(){ idbPromise=null; idbBrokenAt=Date.now(); });
   return idbPromise;
 }
 function idbGet(storeName,key){
@@ -730,17 +756,48 @@ function idbGet(storeName,key){
     });
   });
 }
-function idbPut(storeName,key,val){
+function idbPutOnce(storeName,key,val){
   return idbOpen().then(function(db){
     return new Promise(function(resolve,reject){
       try {
         var tx=db.transaction(storeName,'readwrite');
         tx.objectStore(storeName).put(val,key);
         tx.oncomplete=function(){ resolve(true); };
-        tx.onerror=function(){ reject(tx.error); };
-        tx.onabort=function(){ reject(tx.error); };
+        tx.onerror=function(){ reject(tx.error||new Error('缓存写入失败')); };
+        tx.onabort=function(){ reject(tx.error||new Error('缓存写入中止')); };
       } catch(e){ reject(e); }
     });
+  });
+}
+function isQuotaError(e){
+  if(!e) return false;
+  var n=String(e.name||'');
+  return n==='QuotaExceededError' || n==='NS_ERROR_DOM_QUOTA_REACHED' || e.code===22 || /quota/i.test(String(e.message||''));
+}
+/* 淘汰最旧的分片缓存，给新数据腾空间；返回淘汰的条数 */
+function evictOldestPageCache(keep){
+  keep=(keep===undefined||keep===null)?24:keep;
+  if(!pageCacheIndex || !pageCacheIndex.length) return 0;
+  var removed=0;
+  while(pageCacheIndex.length>keep){
+    var old=pageCacheIndex.shift();
+    if(!old) continue;
+    pageCacheBytes-=(old.sz||0); if(pageCacheBytes<0) pageCacheBytes=0;
+    try{ idbDelete('blobs',old.k).catch(function(){}); }catch(e){}
+    removed++;
+  }
+  if(removed){ try{ pageCacheFlushIndex(); }catch(e){} }
+  return removed;
+}
+function idbPut(storeName,key,val){
+  return idbPutOnce(storeName,key,val).catch(function(e){
+    // 配额满：先淘汰旧分片再重试一次；其他写入错误统一降级为 false，不让缓存失败打断业务
+    if(!isQuotaError(e)) return false;
+    try {
+      var keep=Math.max(24, Math.floor(((pageCacheIndex&&pageCacheIndex.length)||0)*0.5));
+      evictOldestPageCache(keep);
+    } catch(_){}
+    return idbPutOnce(storeName,key,val).catch(function(){ return false; });
   });
 }
 /* 分片缓存的容量管理：按条数与总字节双阈值做 LRU 淘汰，长期使用不会把 IndexedDB 撑满导致读写变慢 */
@@ -793,9 +850,22 @@ function pageCacheLoadIndex(){
   if(pageCacheIndex) return Promise.resolve(pageCacheIndex);
   return idbGet('json',PAGE_CACHE_INDEX_KEY).then(function(rec){
     var arr=(rec && Array.isArray(rec.entries))?rec.entries:[];
-    var out=[], bytes=0;
-    for(var i=0;i<arr.length;i++){ var e=arr[i]; if(e&&e.k){ out.push(e); bytes+=e.sz||0; } }
+    var out=[], bytes=0, seen=Object.create(null), pruned=false;
+    var maxEntries=Math.max(1, asInt(CFG.cache.maxEntries,520));
+    var maxBytes=Math.max(1, asInt(CFG.cache.maxBytes,220*1024*1024));
+    for(var i=0;i<arr.length;i++){
+      var e=arr[i]; if(!e || typeof e!=='object'){ pruned=true; continue; }
+      var k=String(e.k||''); if(!k || seen[k]){ pruned=true; continue; }
+      var sz=Number(e.sz); if(!isFinite(sz) || sz<0){ sz=0; pruned=true; }
+      var at=Number(e.at); if(!isFinite(at) || at<0){ at=0; pruned=true; }
+      seen[k]=1; out.push({k:k,sz:sz,at:at}); bytes+=sz;
+    }
+    // 索引条数或字节数异常（被写坏/超上限）：截掉最旧的记录，随后落盘修正
+    while(out.length>maxEntries){ var drop=out.shift(); bytes-=(drop.sz||0); pruned=true; }
+    while(bytes>maxBytes && out.length>24){ var drop2=out.shift(); bytes-=(drop2.sz||0); pruned=true; }
+    if(bytes<0) bytes=0;
     pageCacheIndex=out; pageCacheBytes=bytes;
+    if(pruned){ try{ pageCacheFlushIndex(); }catch(e){} }
     return out;
   }).catch(function(){ pageCacheIndex=[]; pageCacheBytes=0; return pageCacheIndex; });
 }
@@ -809,16 +879,18 @@ function pageCacheFlushIndex(){
 }
 function pageCacheTouch(key,size){
   if(!pageCacheIndex){ pageCacheLoadIndex().then(function(){ pageCacheTouch(key,size); }).catch(function(){}); return; }
+  key=String(key||''); if(!key) return;
+  size=Number(size); if(!isFinite(size) || size<0) size=0;
   var now=Date.now(), hit=-1;
-  for(var i=0;i<pageCacheIndex.length;i++){ if(pageCacheIndex[i].k===key){ hit=i; break; } }
+  for(var i=0;i<pageCacheIndex.length;i++){ if(pageCacheIndex[i] && pageCacheIndex[i].k===key){ hit=i; break; } }
   if(hit>=0){
-    pageCacheBytes-=pageCacheIndex[hit].sz||0;
+    pageCacheBytes-=(pageCacheIndex[hit].sz||0);
     pageCacheIndex[hit].sz=size||pageCacheIndex[hit].sz||0; pageCacheIndex[hit].at=now;
-    pageCacheBytes+=pageCacheIndex[hit].sz||0;
+    pageCacheBytes+=(pageCacheIndex[hit].sz||0); if(pageCacheBytes<0) pageCacheBytes=0;
     var ent=pageCacheIndex.splice(hit,1)[0]; pageCacheIndex.push(ent);
   } else {
-    pageCacheIndex.push({k:key,sz:size||0,at:now});
-    pageCacheBytes+=size||0;
+    pageCacheIndex.push({k:key,sz:size,at:now});
+    pageCacheBytes+=size;
   }
   // 条数上限直接生效；字节上限保留至少 24 条（当前章节附近）避免刚看的页也被清掉
   while(pageCacheIndex.length>CFG.cache.maxEntries || (pageCacheBytes>CFG.cache.maxBytes && pageCacheIndex.length>24)){
@@ -850,6 +922,21 @@ function cacheRead(key,maxAge){
   } catch(e){ return null; }
 }
 function cacheWrite(key,value){ try { store.set(key,JSON.stringify({t:Date.now(),v:value})); } catch(e){} }
+/* 本地元数据缓存治理：清掉过期的本子详情缓存与损坏的 JSON（启动空闲时执行一次，避免 localStorage 越积越多） */
+var LOCAL_SWEPT=false;
+function sweepLocalCaches(){
+  if(LOCAL_SWEPT) return; LOCAL_SWEPT=true;
+  try {
+    var dead=[], now=Date.now(), ttl=asInt(CFG.cache.albumTTL,30*60*1000);
+    for(var i=0;i<localStorage.length;i++){
+      var k=localStorage.key(i); if(!k || k.indexOf('jm_c_album_')!==0) continue;
+      var raw=store.get(k,''), o=null;
+      try{ o=JSON.parse(raw); }catch(e){ o=null; }
+      if(!o || typeof o!=='object' || !o.t || (now-o.t)>ttl || !o.v || typeof o.v!=='object' || Array.isArray(o.v)) dead.push(k);
+    }
+    for(var d=0;d<dead.length;d++) store.remove(dead[d]);
+  } catch(e){}
+}
 
 function readListSetting(key, def){
   var s = store.get(key,'');
@@ -997,8 +1084,8 @@ function encodeParams(obj, dropEmpty){
 }
 function joinAuthors(v){
   if(v===null||v===undefined) return '';
-  if(Array.isArray(v)) return v.map(function(x){return String(x===null||x===undefined?'':x).trim();}).filter(function(x){return x&&x!=='null';}).join(', ');
-  var s=String(v).trim(); return s==='null'?'':s;
+  if(Array.isArray(v)) return v.map(function(x){return asText(x).trim();}).filter(function(x){return x&&x!=='null';}).join(', ');
+  var s=asText(v).trim(); return s==='null'?'':s;
 }
 function stripHtml(s){ return String(s||'').replace(/<br\s*\/?>/gi,'\n').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').trim(); }
 function fmtDate(ts){
@@ -1503,10 +1590,13 @@ function parseAlbums(data){
   var out=[];
   if(!arr) return out;
   for(var i=0;i<arr.length;i++){
-    var o=arr[i]; if(!o || typeof o!=='object') continue;
-    var id=String(o.id!==undefined&&o.id!==null?o.id:(o.aid!==undefined&&o.aid!==null?o.aid:''));
-    if(!id||id==='null') continue;
-    out.push({ id:id, name:String(o.name!==undefined&&o.name!==null?o.name:(o.title!==undefined&&o.title!==null?o.title:'')), author:joinAuthors(o.author), extra:(o.update_at!==undefined&&o.update_at!==null&&o.update_at!=='')?String(o.update_at):((o.update!==undefined&&o.update!==null&&o.update!=='')?String(o.update):'') });
+    var o=arr[i]; if(!o || typeof o!=='object' || Array.isArray(o)) continue;
+    var rawId=(o.id!==undefined&&o.id!==null)?o.id:((o.aid!==undefined&&o.aid!==null)?o.aid:'');
+    var id=asText(rawId).trim();
+    if(!id||id==='null'||id==='undefined'||id==='[object Object]') continue;
+    var nm=(o.name!==undefined&&o.name!==null)?o.name:((o.title!==undefined&&o.title!==null)?o.title:'');
+    var ex=(o.update_at!==undefined&&o.update_at!==null&&o.update_at!=='')?o.update_at:((o.update!==undefined&&o.update!==null&&o.update!=='')?o.update:'');
+    out.push({ id:id, name:asText(nm), author:joinAuthors(o.author), extra:asText(ex) });
   }
   return out;
 }
@@ -1514,9 +1604,10 @@ function pageFromObj(data, page, pageSizeHint){
   var items=parseAlbums(data);
   var total=0;
   if(data && typeof data==='object' && !Array.isArray(data)){
-    var t=parseInt(data.total!==undefined?data.total:data.totalCnt,10); if(isFinite(t)) total=t;
+    var t=parseInt(data.total!==undefined?data.total:data.totalCnt,10); if(isFinite(t) && t>0) total=t;
   }
-  var pageSize=parseInt(pageSizeHint,10)||0;
+  page=asInt(page,1); if(page<1) page=1;
+  var pageSize=asInt(pageSizeHint,0);
   if(!(pageSize>0)) pageSize=items.length;
   var hasMore=false;
   if(items.length>0 && pageSize>0){
@@ -1641,20 +1732,34 @@ var api = {
   sendComment: async function(aid, content){ return await apiPostObj('/comment',{aid:String(aid),comment:content}); },
 };
 
-/* 本子详情缓存统一读写：内存 Map + localStorage 双层（TTL 见 config.cache.albumTTL） */
+/* 本子详情缓存统一读写：内存 Map（上限 80 条，超出淘汰最久未用的）+ localStorage 双层（TTL 见 config.cache.albumTTL） */
+var ALBUM_MEM_MAX=80;
+function validAlbumObject(o){ return !!(o && typeof o==='object' && !Array.isArray(o) && (o.id!==undefined && o.id!==null || o.name!==undefined && o.name!==null)); }
+function albumCacheSet(id, album){
+  id=String(id); if(!id) return;
+  if(albumCache.has(id)) albumCache.delete(id);
+  albumCache.set(id, album);
+  while(albumCache.size>ALBUM_MEM_MAX){
+    var first=albumCache.keys().next();
+    if(!first || first.done) break;
+    albumCache.delete(first.value);
+  }
+}
 function albumCacheGet(id){
   id=String(id);
   var album=albumCache.get(id);
-  if(album) return album;
+  if(validAlbumObject(album)) return album;
+  if(album){ albumCache.delete(id); }
   var c=cacheRead('jm_c_album_'+id, CFG.cache.albumTTL);
-  if(c && c.value){ albumCache.set(id,c.value); return c.value; }
+  if(c && validAlbumObject(c.value)){ albumCacheSet(id,c.value); return c.value; }
+  if(c){ store.remove('jm_c_album_'+id); }
   return null;
 }
 function albumCachePut(album, id){
-  if(!album) return album;
+  if(!validAlbumObject(album)) return album;
   var cid=String(album.id!==undefined&&album.id!==null?album.id:(id||''));
-  if(cid){ albumCache.set(cid,album); cacheWrite('jm_c_album_'+cid,album); }
-  if(id!==undefined && String(id)!==cid){ albumCache.set(String(id),album); cacheWrite('jm_c_album_'+String(id),album); }
+  if(cid){ albumCacheSet(cid,album); cacheWrite('jm_c_album_'+cid,album); }
+  if(id!==undefined && String(id)!==cid){ albumCacheSet(String(id),album); cacheWrite('jm_c_album_'+String(id),album); }
   return album;
 }
 /* 仅保留高画质：统一输出宽度与缓存标识，避免旧的多画质分支散落各处 */
@@ -1662,6 +1767,7 @@ async function getAlbumCached(id){
   var album=albumCacheGet(id);
   if(album) return album;
   album=await api.album(id);
+  if(!validAlbumObject(album)) throw new Error('本子数据异常');
   albumCachePut(album, id);
   return album;
 }
@@ -1725,7 +1831,7 @@ async function loadHistoryUnique(force){
       var album=await resolveHistoryAlbum(it.id);
       var cid=String(album.id!==undefined&&album.id!==null?album.id:it.id);
       var author=joinAuthors(album.author);
-      return { id:cid, name:String(album.name||it.name||''), author:author||it.author||'', extra:it.extra||'' };
+      return { id:cid, name:asText(album.name)||asText(it.name), author:author||asText(it.author), extra:asText(it.extra) };
     } catch(e){
       return { id:it.id, name:it.name, author:it.author, extra:it.extra };
     }
@@ -1943,7 +2049,14 @@ async function renderRoute(){
       default: nav('/home'); break;
     }
     if(restoreY>0) restoreDirScroll(curHash, restoreY, seq);
-  } catch(e){ setShell('JMComic 工具箱'); $view.innerHTML='<div class="error-box"><div class="title">页面出错</div>'+esc(e.message||e)+'</div>'; }
+  } catch(e){
+    // 渲染错误边界：单页同步渲染抛错时记录日志、收起菜单、恢复普通模式，并给出可重试/可返回的错误页
+    try{ JMKitMenu.hide(); }catch(_){}
+    try{ document.body.classList.remove('reader-mode'); }catch(_){}
+    try{ __jmLogError('render', e, r && r.path); }catch(_){}
+    try{ setShell('JMComic 工具箱'); }catch(_){}
+    if($view) $view.innerHTML=errorHTML('页面渲染出错', e, true);
+  }
 }
 function isStale(seq){ return seq!==viewSeq; }
 /* 统一的列表/详情加载失败处理：请求回来时页面已经切走，就不再覆盖当前视图 */
@@ -2181,7 +2294,8 @@ async function fetchListPage(p, page){
   return res;
 }
 async function renderList(seq,p){
-  var title=p.title||'列表'; var page=parseInt(p.page||'1',10)||1; var type=p.type||'latest';
+  p=asObj(p);
+  var title=asText(p.title)||'列表'; var page=asInt(p.page,1); if(page<1) page=1; var type=asText(p.type)||'latest';
   if(type==='history' && lastPrevRoutePath!=='/list') historyResetCache();
   var paged=(type!=='random' && type!=='week');
   setShell(title);
@@ -2189,16 +2303,19 @@ async function renderList(seq,p){
   try {
     var res=await fetchListPage(p,page);
     if(isStale(seq)) return;
-    var total=res.total>0?res.total:res.items.length;
-    var pageSize=parseInt(res.pageSize,10)||0;
-    var maxPages=(res.total>0 && pageSize>0)?Math.max(1,Math.ceil(res.total/pageSize)):0;
+    if(!res || typeof res!=='object' || Array.isArray(res)) throw new Error('列表数据异常');
+    if(!Array.isArray(res.items)) res.items=[];
+    var total=asInt(res.total,0); if(total<0) total=0; if(total<=0) total=res.items.length;
+    var pageSize=asInt(res.pageSize,0);
+    var maxPages=(asInt(res.total,0)>0 && pageSize>0)?Math.max(1,Math.ceil(asInt(res.total,0)/pageSize)):0;
     var html='<div class="list-head">'+esc(title+'  |  第 '+page+' 页  |  共 '+total+' 条')+'</div>';
     if(!res.items.length) html+='<div class="empty-box">暂无内容</div>';
     res.items.forEach(function(it,idx){
-      var line='作者: '+(it.author||'未知')+(it.extra?('  ·  更新 '+fmtDate(it.extra)):'');
+      if(!it || !it.id) return;
+      var line='作者: '+(asText(it.author)||'未知')+(it.extra?('  ·  更新 '+fmtDate(it.extra)):'');
       var href=hrefFor('/detail',{id:it.id});
       html+='<div class="album-card" data-href="'+esc(href)+'">'+coverHTML(it.id)
-        +'<div class="album-info"><div class="album-id">JM'+esc(it.id)+'</div><div class="album-name">'+esc(it.name)+'</div><div class="album-meta">'+esc(line)+'</div></div></div>';
+        +'<div class="album-info"><div class="album-id">JM'+esc(it.id)+'</div><div class="album-name">'+esc(asText(it.name))+'</div><div class="album-meta">'+esc(line)+'</div></div></div>';
     });
     $view.innerHTML=html;
     hydrateCovers($view);
@@ -2213,14 +2330,20 @@ window.refreshListPage=function(){
 
 /* ----------------------------- 详情页 ----------------------------- */
 async function renderDetail(seq,p){
-  var id=String(p.id||'');
+  p=asObj(p);
+  var id=asText(p.id).trim();
   setShell('本子详情');
+  if(!id || id==='null' || id==='undefined'){
+    $view.innerHTML=errorHTML('加载失败', new Error('缺少本子 ID'), true);
+    return;
+  }
   $view.innerHTML=loadingHTML('正在加载内容');
   try {
     var hadCached=!!albumCacheGet(id);
     var album=await getAlbumCached(id);
     if(isStale(seq)) return;
-    var aid=String(album.id!==undefined&&album.id!==null?album.id:id);
+    if(!validAlbumObject(album)) throw new Error('本子数据异常');
+    var aid=asText(album.id!==undefined&&album.id!==null?album.id:id);
     if(aid!==id) albumCachePut(album, aid);
     renderDetailHTML(album, aid);
     if(hadCached) refreshDetailAlbum(aid, seq);
@@ -2231,7 +2354,7 @@ async function renderDetail(seq,p){
 }
 function refreshDetailAlbum(aid, seq){
   api.album(aid).then(function(fresh){
-    if(!fresh) return;
+    if(!validAlbumObject(fresh)) return;
     var fid=String(fresh.id!==undefined&&fresh.id!==null?fresh.id:aid);
     albumCachePut(fresh, aid);
     if(fid!==aid) albumCachePut(fresh, fid);
@@ -2252,22 +2375,24 @@ function updateDetailFavoriteUI(aid, fav){
   }
 }
 function renderDetailHTML(album,aid){
-  var name=String(album.name===undefined||album.name===null?'':album.name);
+  if(!validAlbumObject(album)) throw new Error('本子数据异常');
+  var name=asText(album.name);
   var author=joinAuthors(album.author);
   var tags=joinAuthors(album.tags);
-  var desc=String(album.description===undefined||album.description===null?'':album.description).replace(/null/g,'');
-  var seriesId=String(album.series_id===undefined||album.series_id===null?'0':album.series_id);
-  var seriesCount=Array.isArray(album.series)?album.series.length:0;
+  var desc=asText(album.description).replace(/null/g,'');
+  var seriesId=asText(album.series_id)||'0';
+  var seriesCount=asArray(album.series).filter(function(x){return x && typeof x==='object';}).length;
   var pubDate=fmtDate(album.addtime);
   var fav=album.is_favorite===true;
   var cont=hasProgress(aid);
+  var numText=function(v){ return (v===undefined||v===null||v==='')?'':asText(v); };
   var rows=[
     ['标题: ',name,true],['ID: ','JM'+aid,false],['作者: ',author,false],
     ['章节数: ',String(seriesCount<=0?1:seriesCount),false],
-    ['总页数: ',String(album.total_photos===undefined?'':album.total_photos),false],
-    ['观看: ',String(album.total_views===undefined?'':album.total_views),false],
-    ['喜欢: ',String(album.likes===undefined?'':album.likes),false],
-    ['评论数: ',String(album.comment_total===undefined?'':album.comment_total),false],
+    ['总页数: ',numText(album.total_photos),false],
+    ['观看: ',numText(album.total_views),false],
+    ['喜欢: ',numText(album.likes),false],
+    ['评论数: ',numText(album.comment_total),false],
     ['收藏状态: ',fav?'已收藏':'未收藏',false],
     ['系列ID: ',seriesId,false],
     ['发布日期: ',pubDate,false],
@@ -2356,18 +2481,24 @@ function toggleFavoriteFor(aid, fav){
 
 /* ----------------------------- 评论 / 主题 ----------------------------- */
 async function renderComments(seq,p){
-  var aid=String(p.aid||''); var page=parseInt(p.page||'1',10)||1;
+  p=asObj(p);
+  var aid=asText(p.aid).trim(); var page=asInt(p.page,1); if(page<1) page=1;
   setShell('评论');
+  if(!aid || aid==='null' || aid==='undefined'){
+    $view.innerHTML=errorHTML('加载失败', new Error('缺少本子 ID'), true);
+    return;
+  }
   $view.innerHTML=loadingHTML('正在加载评论');
   try {
-    var d=await api.comments(aid,page);
+    var d=asObj(await api.comments(aid,page));
     if(isStale(seq)) return;
-    var total=parseInt(d.total||0,10)||0;
-    var list=Array.isArray(d.list)?d.list:(Array.isArray(d.content)?d.content:[]);
+    var total=asInt(d.total,0); if(total<0) total=0;
+    var rawList=Array.isArray(d.list)?d.list:(Array.isArray(d.content)?d.content:[]);
+    var list=rawList.filter(function(c){ return c && typeof c==='object' && !Array.isArray(c); });
     var hasMore=total>0?(page*20<total):(list.length>=20);
     var html='<div class="section-title">评论 JM'+esc(aid)+' · 第 '+page+' 页'+(total>0?(' · 共 '+total+' 条'):'')+'</div>';
     if(!list.length) html+='<div class="empty-box">暂无评论</div>';
-    list.forEach(function(c){ if(!c||typeof c!=='object') return; var uname=c.username||c.nickname||c.uid||'用户'; html+='<div class="info-card" style="margin-bottom:8px;"><div class="comment-user">'+esc(uname)+'</div><div class="comment-text">'+esc(stripHtml(c.content||''))+'</div></div>'; });
+    list.forEach(function(c){ var uname=asText(c.username)||asText(c.nickname)||asText(c.uid)||'用户'; html+='<div class="info-card" style="margin-bottom:8px;"><div class="comment-user">'+esc(uname)+'</div><div class="comment-text">'+esc(stripHtml(asText(c.content)))+'</div></div>'; });
     $view.innerHTML=html;
     JMKitMenu.show('comments', {aid:aid, page:page, total:total, hasMore:hasMore, maxPages:total>0?Math.max(1,Math.ceil(total/20)):0});
   } catch(e){
@@ -3122,7 +3253,10 @@ async function openChapter(r, idx, startPage, initial){
     var ch=r.chapters[idx];
     var chKey='jm_c_chapter_'+ch.id, metaKey='jm_c_meta_'+ch.id;
     var cch=cacheRead(chKey, 24*3600*1000);
+    // 缓存的章节数据损坏（非对象/缺 images 数组）时直接丢弃并重新请求，避免打开阅读失败
+    if(cch && (!cch.value || typeof cch.value!=='object' || !Array.isArray(cch.value.images) || !cch.value.images.length)){ store.remove(chKey); cch=null; }
     var cmeta=cacheRead(metaKey, 7*24*3600*1000);
+    if(cmeta && (!cmeta.value || typeof cmeta.value!=='object')){ store.remove(metaKey); cmeta=null; }
     var pDetail;
     if(cch){
       pDetail=Promise.resolve(cch.value);
@@ -3337,12 +3471,26 @@ function tileCacheKey(pid,filename){ return 'tiles|'+CFG.cache.pageVer+'|'+pid+'
 async function loadCachedTiles(key){
   try {
     var rec=await idbGet('blobs',key);
-    if(rec && rec.tiles && rec.tiles.length){
+    if(rec && Array.isArray(rec.tiles) && rec.tiles.length){
+      var ok=true;
+      for(var i=0;i<rec.tiles.length;i++){
+        var t=rec.tiles[i];
+        if(!t || !t.blob || typeof t.blob.size!=='number'){ ok=false; break; }
+      }
+      if(ok && rec.previewBlob && typeof rec.previewBlob.size!=='number') ok=false;
+      if(!ok){
+        // 分片缓存记录损坏：丢弃该条记录，让页面走正常重新下载/解码流程
+        idbDelete('blobs',key).catch(function(){});
+        return null;
+      }
       pageCacheTouch(key,0);
       return { width:rec.w, height:rec.h, previewUrl:rec.previewBlob?URL.createObjectURL(rec.previewBlob):'',
         preview:rec.preview||'', tiles:rec.tiles.map(function(t){
         return {url:URL.createObjectURL(t.blob), width:t.width, height:t.height};
       }) };
+    } else if(rec){
+      // 结构异常（缺 tiles 或类型不对）的旧记录直接清掉
+      idbDelete('blobs',key).catch(function(){});
     }
   } catch(e){}
   return null;
@@ -3838,7 +3986,7 @@ JMKitMenu.define('list', [
   {type:'href', label:'上一页', when:function(c){ return c.paged && c.page>1; }, href:function(c){ return hrefFor('/list', Object.assign({}, c.p, {page:String(c.page-1)})); }},
   {type:'href', label:'下一页', when:function(c){ return c.paged && c.hasMore; }, href:function(c){ return hrefFor('/list', Object.assign({}, c.p, {page:String(c.page+1)})); }},
   {type:'html', when:function(c){ return c.paged && (c.page>1 || c.hasMore); }, html:function(c){ return pagerJumpHTML('/list', c.p, c.maxPages); }},
-  {act:'list-refresh', label:'↻ 刷新', cls:'refresh-btn', when:function(c){ return c.type!=='history'; }}
+  {act:'list-refresh', label:'↻ 刷新', cls:'refresh-btn', when:function(c){ return c.type!=='history' && c.type!=='week' && c.type!=='category'; }}
 ]);
 JMKitMenu.define('detail', [
   {act:'detail-read', label:function(c){ return c.cont?'继续阅读':'阅读本子'; }, cls:'pink'},
@@ -3916,7 +4064,7 @@ function boot(){
   renderRoute();
   initAppUpdateWatch();
   // 空闲时清理旧版本/孤儿分片缓存，不阻塞首屏
-  try { (window.requestIdleCallback||function(fn){ setTimeout(fn,2000); })(function(){ sweepOrphanPageCache(); }); } catch(e){}
+  try { (window.requestIdleCallback||function(fn){ setTimeout(fn,2000); })(function(){ sweepOrphanPageCache(); sweepLocalCaches(); }); } catch(e){}
   api.preload().then(function(){
     gateReady=true;
     var r=parseHash();
