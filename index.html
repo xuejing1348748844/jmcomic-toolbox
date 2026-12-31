@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231093138">
+<meta name="app-version" content="20261231094147">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -848,7 +848,7 @@ function raceHosts(hosts, startHost, opts){
     fallbackTimer=setTimeout(function(){ fallbackTimer=null; startFallbacks(); }, fallbackDelay);
   });
 }
-var COVER_DOWNLOAD_TIMEOUT=8000, COVER_FALLBACK_DELAY=700;
+var COVER_DOWNLOAD_TIMEOUT=8000, COVER_FALLBACK_DELAY=1800;
 function loadCoverHost(host, id, suffix, onOk, onFail){
   var url='https://'+host+'/media/albums/'+encodeURIComponent(id)+suffix;
   var img=new Image(), timer=null, done=false, startedAt=Date.now();
@@ -984,7 +984,7 @@ function coverIntersectObserver(){
       coverIO.unobserve(img);
       if(!img.dataset.loaded) coverFetchInto(img);
     }
-  },{rootMargin:'1400px 0px'});
+  },{rootMargin:'600px 0px'});
   return coverIO;
 }
 function markCoverFailed(img){
@@ -1031,7 +1031,7 @@ function hydrateCovers(root){
         io.observe(img);
         // 首屏附近的封面直接入队，不等观察器回调，摇晃时不会出现“上面几张白的、下面先出来”
         var r=img.getBoundingClientRect();
-        if(r.top<window.innerHeight*2.6 && r.bottom>-600) coverFetchInto(img);
+        if(r.top<window.innerHeight*1.5 && r.bottom>-150) coverFetchInto(img);
         return;
       }
       coverFetchInto(img);
@@ -1308,7 +1308,6 @@ var api = {
     var o=orderBy; if(time && time!=='all') o=orderBy+'_'+time;
     return await apiGetObj('/categories/filter',{page:String(page),order:'',c:category,o:o});
   },
-  categories: async function(){ return await apiGetData('/categories',null); },
   weekFilter: async function(id,type,page){ var d=await apiGetObj('/week/filter',{id:id||'',type:type,page:String(page)}); if(d.list!==undefined||d.total!==undefined||d.content!==undefined) return d; return {list:[d]}; },
   album: async function(id){
     var d=await apiGetObj('/album',{id:String(id)});
@@ -1468,8 +1467,6 @@ var dirScrollMem=Object.create(null);
 var lastRouteHash=null, lastRoutePath=null, dirScrollTimer=null;
 var lastPrevRouteHash=null, lastPrevRoutePath=null;
 var gateReady=false, gateShowForm=false, loginShowForm=false, pendingAction=null, preloadSkipped=false;
-var catState={cid:'0', name:'', time:'all', order:'mr'};
-var CAT_TIME_RANGES=[['全部','all'],['今日','d'],['本周','w'],['本月','m']];
 var $view, $headerTitle, $btnBack, $btnHome;
 
 function parseHash(){
@@ -1498,7 +1495,7 @@ function setShell(title, opts){
 function goHistoryBack(){
   if(history.length>1) history.back(); else nav('/home');
 }
-var directoryPaths={'/home':1,'/search':1,'/week':1,'/categories':1,'/category':1,'/list':1};
+var directoryPaths={'/home':1,'/search':1,'/week':1,'/list':1};
 var dirStack=[];
 try {
   var savedDirStack=JSON.parse(sessionStorage.getItem('jm_dir_stack')||'[]');
@@ -1647,8 +1644,6 @@ async function renderRoute(){
       case '/home': renderHome(seq); break;
       case '/search': renderSearch(seq); break;
       case '/week': renderWeek(seq); break;
-      case '/categories': renderCategories(seq); break;
-      case '/category': renderCategory(seq, r.params); break;
       case '/list': renderList(seq, r.params); break;
       case '/detail': renderDetail(seq, r.params); break;
       case '/reader': renderReader(seq, r.params); break;
@@ -1775,7 +1770,6 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="openLatest()">最新更新</button>'
     +'<button class="tool-btn" onclick="openRandom()">随机推荐</button>'
     +'<button class="tool-btn" onclick="openWeekChoose()">每周必看 / 排行榜</button>'
-    +'<button class="tool-btn" onclick="openCategories()">分类浏览</button>'
     +'<div class="section-title">👤 我的账号与设置</div>'
     +'<button class="tool-btn" onclick="doFavorites()">我的收藏</button>'
     +'<button class="tool-btn" onclick="doHistory()">观看历史</button>'
@@ -1793,7 +1787,6 @@ window.navToTheme=function(){ nav('/theme'); };
 window.openLatest=function(){ nav('/list',{type:'latest',title:'最新发布',page:'1'}); };
 window.openRandom=function(){ nav('/list',{type:'random',title:'随机推荐',page:'1'}); };
 window.openWeekChoose=function(){ nav('/week'); };
-window.openCategories=function(){ nav('/categories'); };
 window.doFavorites=function(){ requireLogin(function(){ nav('/list',{type:'favorites',folder:'0',fname:'全部收藏',title:'我的收藏 · 全部收藏',page:'1'}); }); };
 window.doHistory=function(){ requireLogin(function(){ historyResetCache(); nav('/list',{type:'history',title:'观看历史',page:'1'}); }); };
 var dailyChecking=false;
@@ -1859,53 +1852,6 @@ function renderWeek(seq){
 }
 window.openWeekList=function(type,label){ nav('/list',{type:'week',wtype:type,title:'每周必看（'+label+'）',page:'1'}); };
 window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'w',title:'人气排行 · 全站分类',page:'1'}); };
-
-/* ----------------------------- 分类 ----------------------------- */
-async function renderCategories(seq){
-  setShell('分类浏览');
-  $view.innerHTML=loadingHTML('正在加载分类');
-  try {
-    var raw=await api.categories();
-    if(isStale(seq)) return;
-    var cats=[]; if(Array.isArray(raw)) cats=raw; else if(raw&&Array.isArray(raw.categories)) cats=raw.categories; else if(raw&&Array.isArray(raw.list)) cats=raw.list;
-    var html='<div class="section-title">分类列表</div>';
-    if(!cats.length) html+='<div class="empty-box">暂无分类数据</div>';
-    cats.forEach(function(c){
-      if(!c||typeof c!=='object') return;
-      var id=String(c.id!==undefined&&c.id!==null?c.id:''); if(!id) return;
-      var name=String(c.name||c.title||id);
-      var href=hrefFor('/category',{cid:id,name:name});
-      html+='<button class="tool-btn" data-href="'+esc(href)+'">'+esc(name)+'</button>';
-    });
-    $view.innerHTML=html;
-  } catch(e){
-    failView(seq,e);
-  }
-}
-function renderCategory(seq,p){
-  setShell('分类筛选');
-  var cid=String(p.cid||'0');
-  var keepTime=(catState.cid===cid && lastPrevRoutePath==='/list');
-  if(!keepTime){ catState.time='all'; catState.order='mr'; }
-  catState.cid=cid; catState.name=String(p.name||catState.cid);
-  var html='<div class="section-title">分类：'+esc(catState.name)+'</div><div class="section-title">时间范围</div>';
-  CAT_TIME_RANGES.forEach(function(t){ html+='<button class="tool-btn" id="catTime_'+t[1]+'" onclick="pickCatTime(\''+t[1]+'\')">'+t[0]+'</button>'; });
-  html+='<div class="section-title">排序方式</div>'
-    +'<button class="tool-btn" onclick="openCategoryList(\'mr\')">最新</button>'
-    +'<button class="tool-btn" onclick="openCategoryList(\'mv\')">最多浏览</button>'
-    +'<button class="tool-btn" onclick="openCategoryList(\'mf\')">最多点赞</button>'
-    +'<button class="tool-btn" onclick="openCategoryList(\'mp\')">最多评论</button>';
-  $view.innerHTML=html;
-}
-/* 点时间范围立刻生效：带着这个时间条件打开分类列表 */
-window.pickCatTime=function(t){
-  catState.time=t||'all';
-  openCategoryList(catState.order||'mr');
-};
-window.openCategoryList=function(order){
-  catState.order=order||'mr';
-  nav('/list',{type:'category',cid:catState.cid,order:catState.order,time:catState.time||'all',title:'分类筛选：'+catState.name,page:'1'});
-};
 
 /* ----------------------------- 通用列表页 ----------------------------- */
 var listPageSizeMem=Object.create(null);
