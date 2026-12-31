@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231105949">
+<meta name="app-version" content="20261231114101">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -60,6 +60,8 @@ button:active{filter:none!important;}
 #appHeader .navbtn{width:42px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--cyan);font-size:23px;line-height:1;display:flex;align-items:center;justify-content:center;flex:none;padding:0;}
 #headerTitle{flex:1;min-width:0;text-align:center;font-size:16px;font-weight:700;color:var(--white);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px;}
 #view{padding:8px 14px calc(26px + env(safe-area-inset-bottom));max-width:760px;margin:0 auto;}
+#menuBar{padding:0 14px calc(26px + env(safe-area-inset-bottom));max-width:760px;margin:0 auto;}
+body.reader-mode #menuBar{display:none;}
 body.reader-mode{overflow:hidden;}
 body.reader-mode #appHeader{display:none;}
 body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
@@ -261,6 +263,7 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
   <button class="navbtn" id="btnHeaderHome" aria-label="首页">⌂</button>
 </header>
 <main id="view"></main>
+<div id="menuBar" class="hidden" aria-label="功能按钮"></div>
 <div id="toast"></div>
 <div id="modalLayer"><div class="modal" id="modalBox"></div></div>
 
@@ -528,9 +531,75 @@ var JMKit = (function(){
     throw (lastErr || new Error(failMsg || '重试失败'));
   }
 
-  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry };
+  /* ---- 统一菜单：各目录按钮集中登记，点击只回传动作 id 给工具集统一调用，层级切换自动开/关 ---- */
+  function createMenu(){
+    var defs = Object.create(null);      // 层级名 -> 按钮/内容定义
+    var actions = Object.create(null);   // 动作 id -> 处理函数
+    var host = null, level = '', ctx = null, lastResult, bound = false;
+    function escHtml(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+    function define(name, items){ defs[name] = items || []; }
+    function action(id, fn){ actions[id] = fn; }
+    function render(name){
+      var items = defs[name] || [], out = '';
+      for(var i = 0; i < items.length; i++){
+        var it = items[i];
+        if(it.when && !it.when(ctx || {})) continue;
+        if(it.type === 'title'){ out += '<div class="section-title">' + escHtml(it.label) + '</div>'; continue; }
+        if(it.type === 'html'){ out += (typeof it.html === 'function' ? it.html(ctx || {}) : String(it.html || '')); continue; }
+        if(it.type === 'href'){
+          var href = typeof it.href === 'function' ? it.href(ctx || {}) : it.href;
+          out += '<button type="button" class="tool-btn' + (it.cls ? ' ' + it.cls : '') + '" data-href="' + escHtml(href) + '">' + escHtml(typeof it.label === 'function' ? it.label(ctx || {}) : it.label) + '</button>';
+          continue;
+        }
+        var label = typeof it.label === 'function' ? it.label(ctx || {}) : it.label;
+        out += '<button type="button" class="tool-btn' + (it.cls ? ' ' + it.cls : '') + '"'
+          + (it.elemId ? ' id="' + escHtml(it.elemId) + '"' : '')
+          + ' data-act="' + escHtml(it.act || '') + '">' + escHtml(label) + '</button>';
+      }
+      return out;
+    }
+    function mount(el){
+      host = el || document.getElementById('menuBar');
+      if(host && !bound){
+        bound = true;
+        host.addEventListener('click', function(e){
+          var btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+          if(!btn || !host.contains(btn)) return;
+          run(btn.getAttribute('data-act'), btn);
+        });
+      }
+      return host;
+    }
+    function show(name, context){
+      if(context !== undefined) ctx = context || {};
+      level = name || '';
+      var h = host || mount();
+      if(!h) return;
+      h.innerHTML = render(level);
+      h.setAttribute('data-level', level);
+      if(h.innerHTML) h.classList.remove('hidden'); else h.classList.add('hidden');
+    }
+    function hide(){
+      level = ''; ctx = null;
+      var h = host || mount();
+      if(!h) return;
+      h.innerHTML = '';
+      h.setAttribute('data-level', '');
+      h.classList.add('hidden');
+    }
+    function run(id, btn){
+      var fn = actions[id];
+      if(typeof fn !== 'function') return undefined;
+      try { lastResult = fn(ctx || {}, btn); return lastResult; }
+      catch(err){ if(typeof toast === 'function') toast('操作失败：' + ((err && err.message) || err)); return undefined; }
+    }
+    function getResult(){ return lastResult; }
+    return { define: define, action: action, mount: mount, show: show, hide: hide, run: run, getResult: getResult, level: function(){ return level; } };
+  }
+  return { config: config, createHostPool: createHostPool, createQueue: createQueue, race: race, withRetry: withRetry, createMenu: createMenu };
 })();
 var CFG = JMKit.config;
+var JMKitMenu = JMKit.createMenu();
 /* 主题：默认淡粉色，可切换为深色蓝；选择结果保存在本机并应用到整个工具箱与阅读器 */
 var THEME_NAMES={dark:'深色蓝', pink:'淡粉色'};
 function normTheme(t){ return String(t||'').toLowerCase()==='dark'?'dark':'pink'; }
@@ -1709,6 +1778,7 @@ async function renderRoute(){
   var seq=++viewSeq;
   cleanupReader();
   document.body.classList.remove('reader-mode');
+  JMKitMenu.hide();
   var r=parseHash();
   var curHash=location.hash||hrefFor(r.path,r.params);
   var prevHash=lastRouteHash, prevPath=lastRoutePath;
@@ -1858,22 +1928,8 @@ window.addEventListener('online',function(){
 });
 function renderHome(seq){
   setShell('JMComic 工具箱',{back:false,home:false});
-  $view.innerHTML=''
-    +'<div class="section-title">📖 发现与阅读</div>'
-    +'<button class="tool-btn" onclick="navToSearch()">搜索本子</button>'
-    +'<button class="tool-btn" onclick="openLatest()">最新更新</button>'
-    +'<button class="tool-btn" onclick="openRandom()">随机推荐</button>'
-    +'<button class="tool-btn" onclick="openWeekChoose()">每周必看 / 排行榜</button>'
-    +'<div class="section-title">👤 我的账号与设置</div>'
-    +'<button class="tool-btn" onclick="doFavorites()">我的收藏</button>'
-    +'<button class="tool-btn" onclick="doHistory()">观看历史</button>'
-    +'<button class="tool-btn" onclick="doDailyCheck()">每日签到</button>'
-    +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
-    +'<div class="section-title">🎨 主题与外观</div>'
-    +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','pink')))+'）</button>'
-    +'<button class="tool-btn" onclick="clearImageCache()">清理图片缓存</button>'
-    +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>'
-    +'<div class="server-status checking" id="serverStatusBox" role="status" aria-live="polite"><span class="server-status-dot"></span><span>服务器连接：<span id="serverStatusText">检测中…</span></span></div>';
+  $view.innerHTML='';
+  JMKitMenu.show('home', {});
   refreshServerStatus(seq);
 }
 window.navToSearch=function(){ nav('/search'); };
@@ -1933,13 +1989,9 @@ var searchState={q:''};
 var searchBusy=false;
 function renderSearch(seq){
   setShell('搜索本子');
-  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID、关键词或作者名" value="'+esc(searchState.q||'')+'"></div>'
-    +'<button class="tool-btn" onclick="doSearchByTag(0)">综合搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(1)">按ID/作品名搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(2)">按作者搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(3)">按标签搜索</button>'
-    +'<button class="tool-btn" onclick="doSearchByTag(4)">按角色搜索</button>';
+  $view.innerHTML='<div class="section-title">搜索</div><div class="info-card"><input id="searchInput" class="input" type="text" placeholder="输入本子 ID、关键词或作者名" value="'+esc(searchState.q||'')+'"></div>';
   bindEnter('searchInput', function(){ doSearchByTag(0); });
+  JMKitMenu.show('search', {});
 }
 var searchLabels=['综合搜索','按ID/作品名搜索','按作者搜索','按标签搜索','按角色搜索'];
 window.doSearchByTag=async function(tag){
@@ -1966,10 +2018,8 @@ window.doSearchByTag=async function(tag){
 /* ----------------------------- 每周必看 / 榜单 ----------------------------- */
 function renderWeek(seq){
   setShell('每周必看 / 榜单');
-  $view.innerHTML='<div class="section-title">每周必看 / 榜单</div>'
-    +'<button class="tool-btn" onclick="openWeekList(\'manga\',\'漫画\')">每周必看 · 漫画</button>'
-    +'<button class="tool-btn" onclick="openWeekList(\'another\',\'其他\')">每周必看 · 其他</button>'
-    +'<button class="tool-btn" onclick="openPopularAll()">人气排行 · 全站分类</button>';
+  $view.innerHTML='<div class="section-title">每周必看 / 榜单</div>';
+  JMKitMenu.show('week', {});
 }
 window.openWeekList=function(type,label){ nav('/list',{type:'week',wtype:type,title:'每周必看（'+label+'）',page:'1'}); };
 window.openPopularAll=function(){ nav('/list',{type:'category',cid:'0',order:'mf',time:'w',title:'人气排行 · 全站分类',page:'1'}); };
@@ -2020,15 +2070,9 @@ async function renderList(seq,p){
       html+='<div class="album-card" data-href="'+esc(href)+'">'+coverHTML(it.id)
         +'<div class="album-info"><div class="album-id">JM'+esc(it.id)+'</div><div class="album-name">'+esc(it.name)+'</div><div class="album-meta">'+esc(line)+'</div></div></div>';
     });
-    if(paged && (page>1 || res.hasMore)){
-      html+='<div class="two-col">';
-      if(page>1){ var prev=Object.assign({},p,{page:String(page-1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',prev))+'">上一页</button>'; }
-      if(res.hasMore){ var next=Object.assign({},p,{page:String(page+1)}); html+='<button class="tool-btn" data-href="'+esc(hrefFor('/list',next))+'">下一页</button>'; }
-      html+='</div>'+pagerJumpHTML('/list', p, maxPages);
-    }
-    if(type!=='history') html+='<button class="tool-btn refresh-btn" onclick="refreshListPage()">↻ 刷新</button>';
     $view.innerHTML=html;
     hydrateCovers($view);
+    JMKitMenu.show('list', {p:p, page:page, type:type, paged:paged, hasMore:!!res.hasMore, maxPages:maxPages});
   } catch(e){
     failView(seq,e);
   }
@@ -2065,16 +2109,17 @@ function refreshDetailAlbum(aid, seq){
     updateDetailFavoriteUI(aid, fresh.is_favorite===true);
   }).catch(function(){});
 }
+var detailMenuCtx=null;
 function updateDetailFavoriteUI(aid, fav){
   aid=String(aid); fav=!!fav;
   var album=albumCache.get(aid);
   if(album){ album.is_favorite=fav; albumCachePut(album, aid); }
-  var fb=$('favBtn');
-  if(!fb || String(fb.getAttribute('data-aid')||'')!==aid) return;
-  fb.textContent=fav?'取消收藏':'收藏作品';
-  fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
   var st=$('favStateText');
   if(st) st.textContent=fav?'已收藏':'未收藏';
+  if(detailMenuCtx && String(detailMenuCtx.aid)===aid){
+    detailMenuCtx.fav=fav;
+    JMKitMenu.show('detail', detailMenuCtx);
+  }
 }
 function renderDetailHTML(album,aid){
   var name=String(album.name===undefined||album.name===null?'':album.name);
@@ -2108,19 +2153,23 @@ function renderDetailHTML(album,aid){
       html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v tag-list" id="detailTags">'+tagItems.map(function(t){ return '<button type="button" class="tag-chip" data-tag="'+esc(t)+'">'+esc(t)+'</button>'; }).join('')+'</div></div>';
       return;
     }
+    if(r[0]==='作者: ' && author && author!=='default_author'){
+      // 作者名逐项做成可点击按钮，点击查看该作者的全部本子
+      var authorItems=author.split(/,\s*/).filter(function(x){return x;});
+      html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v tag-list" id="detailAuthors">'+authorItems.map(function(a){ return '<button type="button" class="tag-chip author-chip" data-author="'+esc(a)+'">'+esc(a)+'</button>'; }).join('')+'</div></div>';
+      return;
+    }
     html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'"'+(r[0].startsWith('收藏状态')?' id="favStateText"':'')+'>'+esc(r[1])+'</div></div>';
   });
-  html+='</div>'
-    +'<button class="tool-btn pink" onclick="openReaderFor(\''+esc(aid)+'\')">'+(cont?'继续阅读':'阅读本子')+'</button>'
-    +'<button class="tool-btn pink" id="favBtn" data-aid="'+esc(aid)+'">'+(fav?'取消收藏':'收藏作品')+'</button>'
-    +'<button class="tool-btn" onclick="openCommentsFor(\''+esc(aid)+'\')">查看评论</button>'
-    +(author && author!=='default_author' ? '<button class="tool-btn" id="authorBtn">查看作者全部作品</button>' : '');
+  html+='</div>';
   $view.innerHTML=html;
   hydrateCovers($view);
-  var ab=$('authorBtn'); if(ab) ab.onclick=function(){ openAuthorWorks(author.split(',')[0].trim()); };
   var tl=$('detailTags');
   if(tl) tl.onclick=function(e){ var b=e.target && e.target.closest ? e.target.closest('.tag-chip') : null; if(!b) return; var t=b.getAttribute('data-tag'); if(t) openTagWorks(t); };
-  var fb=$('favBtn'); if(fb) fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
+  var al=$('detailAuthors');
+  if(al) al.onclick=function(e){ var b=e.target && e.target.closest ? e.target.closest('.author-chip') : null; if(!b) return; var a=b.getAttribute('data-author'); if(a) openAuthorWorks(a); };
+  detailMenuCtx={aid:aid, fav:fav, cont:cont};
+  JMKitMenu.show('detail', detailMenuCtx);
 }
 window.openReaderFor=function(id){ nav('/reader',{id:id}); };
 window.openCommentsFor=function(aid){ nav('/comments',{aid:aid,page:'1'}); };
@@ -2189,14 +2238,8 @@ async function renderComments(seq,p){
     var html='<div class="section-title">评论 JM'+esc(aid)+' · 第 '+page+' 页'+(total>0?(' · 共 '+total+' 条'):'')+'</div>';
     if(!list.length) html+='<div class="empty-box">暂无评论</div>';
     list.forEach(function(c){ if(!c||typeof c!=='object') return; var uname=c.username||c.nickname||c.uid||'用户'; html+='<div class="info-card" style="margin-bottom:8px;"><div class="comment-user">'+esc(uname)+'</div><div class="comment-text">'+esc(stripHtml(c.content||''))+'</div></div>'; });
-    if(page>1 || hasMore){
-      html+='<div class="two-col">';
-      if(page>1) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page-1)}))+'">上一页</button>';
-      if(hasMore) html+='<button class="tool-btn" data-href="'+esc(hrefFor('/comments',{aid:aid,page:String(page+1)}))+'">下一页</button>';
-      html+='</div>'+pagerJumpHTML('/comments',{aid:aid},total>0?Math.max(1,Math.ceil(total/20)):0);
-    }
-    html+='<button class="tool-btn" onclick="doPostComment(\''+esc(aid)+'\')">发表评论</button><button class="tool-btn refresh-btn" onclick="renderRoute()">↻ 刷新</button>';
     $view.innerHTML=html;
+    JMKitMenu.show('comments', {aid:aid, page:page, total:total, hasMore:hasMore, maxPages:total>0?Math.max(1,Math.ceil(total/20)):0});
   } catch(e){
     failView(seq,e);
   }
@@ -3567,6 +3610,87 @@ function initAppUpdateWatch(){
     if(document.visibilityState==='visible') checkAppUpdate();
   });
 }
+/* ----------------------------- 目录菜单统一登记（测试版） -----------------------------
+   所有目录的按钮都登记在这一个工具里：点击按钮 → data-act → JMKitMenu.run 统一调用处理函数，
+   处理函数的返回值记入 lastResult；路由切换时 JMKitMenu.hide 关闭上一目录按钮，再由当前页面
+   JMKitMenu.show 打开本目录按钮。阅读器仍保留自己的工具栏，未改动。 */
+JMKitMenu.action('home-search', function(){ return window.navToSearch(); });
+JMKitMenu.action('home-latest', function(){ return window.openLatest(); });
+JMKitMenu.action('home-random', function(){ return window.openRandom(); });
+JMKitMenu.action('home-week', function(){ return window.openWeekChoose(); });
+JMKitMenu.action('home-favorites', function(){ return window.doFavorites(); });
+JMKitMenu.action('home-history', function(){ return window.doHistory(); });
+JMKitMenu.action('home-daily', function(){ return window.doDailyCheck(); });
+JMKitMenu.action('home-login', function(){ return window.navToLogin(); });
+JMKitMenu.action('home-theme', function(){ return window.navToTheme(); });
+JMKitMenu.action('home-clear', function(){ return window.clearImageCache(); });
+JMKitMenu.action('search-0', function(){ return window.doSearchByTag(0); });
+JMKitMenu.action('search-1', function(){ return window.doSearchByTag(1); });
+JMKitMenu.action('search-2', function(){ return window.doSearchByTag(2); });
+JMKitMenu.action('search-3', function(){ return window.doSearchByTag(3); });
+JMKitMenu.action('search-4', function(){ return window.doSearchByTag(4); });
+JMKitMenu.action('week-manga', function(){ return window.openWeekList('manga','漫画'); });
+JMKitMenu.action('week-another', function(){ return window.openWeekList('another','其他'); });
+JMKitMenu.action('week-popular', function(){ return window.openPopularAll(); });
+JMKitMenu.action('list-refresh', function(){ return window.refreshListPage(); });
+JMKitMenu.action('detail-read', function(c){ return window.openReaderFor(c.aid); });
+JMKitMenu.action('detail-fav', function(c){ return toggleFavoriteFor(c.aid, c.fav); });
+JMKitMenu.action('detail-comments', function(c){ return window.openCommentsFor(c.aid); });
+JMKitMenu.action('comments-post', function(c){ return window.doPostComment(c.aid); });
+JMKitMenu.action('comments-refresh', function(){ return renderRoute(); });
+
+JMKitMenu.define('home', [
+  {type:'title', label:'📖 发现与阅读'},
+  {act:'home-search', label:'搜索本子'},
+  {act:'home-latest', label:'最新更新'},
+  {act:'home-random', label:'随机推荐'},
+  {act:'home-week', label:'每周必看 / 排行榜'},
+  {type:'title', label:'👤 我的账号与设置'},
+  {act:'home-favorites', label:'我的收藏'},
+  {act:'home-history', label:'观看历史'},
+  {act:'home-daily', label:'每日签到'},
+  {act:'home-login', label:'账号登录 / 切换'},
+  {type:'title', label:'🎨 主题与外观'},
+  {act:'home-theme', label:function(){ return '主题选择（当前：'+themeName(store.get('jm_theme','pink'))+'）'; }},
+  {act:'home-clear', label:'清理图片缓存'},
+  {type:'html', html:function(){
+    return '<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>'
+      +'<div class="server-status checking" id="serverStatusBox" role="status" aria-live="polite"><span class="server-status-dot"></span><span>服务器连接：<span id="serverStatusText">检测中…</span></span></div>';
+  }}
+]);
+JMKitMenu.define('search', [
+  {type:'title', label:'搜索方式'},
+  {act:'search-0', label:'综合搜索'},
+  {act:'search-1', label:'按ID/作品名搜索'},
+  {act:'search-2', label:'按作者搜索'},
+  {act:'search-3', label:'按标签搜索'},
+  {act:'search-4', label:'按角色搜索'}
+]);
+JMKitMenu.define('week', [
+  {act:'week-manga', label:'每周必看 · 漫画'},
+  {act:'week-another', label:'每周必看 · 其他'},
+  {act:'week-popular', label:'人气排行 · 全站分类'}
+]);
+JMKitMenu.define('list', [
+  {type:'href', label:'上一页', when:function(c){ return c.paged && c.page>1; }, href:function(c){ return hrefFor('/list', Object.assign({}, c.p, {page:String(c.page-1)})); }},
+  {type:'href', label:'下一页', when:function(c){ return c.paged && c.hasMore; }, href:function(c){ return hrefFor('/list', Object.assign({}, c.p, {page:String(c.page+1)})); }},
+  {type:'html', when:function(c){ return c.paged && (c.page>1 || c.hasMore); }, html:function(c){ return pagerJumpHTML('/list', c.p, c.maxPages); }},
+  {act:'list-refresh', label:'↻ 刷新', cls:'refresh-btn', when:function(c){ return c.type!=='history'; }}
+]);
+JMKitMenu.define('detail', [
+  {act:'detail-read', label:function(c){ return c.cont?'继续阅读':'阅读本子'; }, cls:'pink'},
+  {act:'detail-fav', elemId:'favBtn', label:function(c){ return c.fav?'取消收藏':'收藏作品'; }, cls:'pink'},
+  {act:'detail-comments', label:'查看评论'}
+]);
+JMKitMenu.define('comments', [
+  {type:'href', label:'上一页', when:function(c){ return c.page>1; }, href:function(c){ return hrefFor('/comments',{aid:c.aid,page:String(c.page-1)}); }},
+  {type:'href', label:'下一页', when:function(c){ return c.hasMore; }, href:function(c){ return hrefFor('/comments',{aid:c.aid,page:String(c.page+1)}); }},
+  {type:'html', when:function(c){ return c.page>1 || c.hasMore; }, html:function(c){ return pagerJumpHTML('/comments',{aid:c.aid},c.maxPages); }},
+  {act:'comments-post', label:'发表评论'},
+  {act:'comments-refresh', label:'↻ 刷新', cls:'refresh-btn'}
+]);
+window.__jmMenu=JMKitMenu;
+
 /* ----------------------------- 启动 ----------------------------- */
 /* 只读诊断钩子：自动化测试与线上排障用，不参与任何业务逻辑 */
 window.__jmDiag=function(){
