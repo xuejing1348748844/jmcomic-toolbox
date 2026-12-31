@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231101538">
+<meta name="app-version" content="20261231103200">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1966,7 +1966,7 @@ async function renderList(seq,p){
       var line='作者: '+(it.author||'未知')+(it.extra?('  ·  更新 '+fmtDate(it.extra)):'');
       var href=hrefFor('/detail',{id:it.id});
       html+='<div class="album-card" data-href="'+esc(href)+'">'+coverHTML(it.id)
-        +'<div class="album-info"><div class="album-id">#'+(idx+1)+'  JM'+esc(it.id)+'</div><div class="album-name">'+esc(it.name)+'</div><div class="album-meta">'+esc(line)+'</div></div></div>';
+        +'<div class="album-info"><div class="album-id">JM'+esc(it.id)+'</div><div class="album-name">'+esc(it.name)+'</div><div class="album-meta">'+esc(line)+'</div></div></div>';
     });
     if(paged && (page>1 || res.hasMore)){
       html+='<div class="two-col">';
