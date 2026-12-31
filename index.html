@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231140525">
+<meta name="app-version" content="20261231140825">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1174,11 +1174,34 @@ async function fetchCoverUrl(id){
 }
 /* 封面缓存：Service Worker 缓存已下载封面，再次显示直接命中缓存，每 2 天清理过期封面 */
 var COVER_SW_READY=null;
+/* 清理历史遗留 Service Worker：测试版作用域（test_page_merge/）与旧 Flutter 版注册及其缓存 */
+function cleanupLegacySW(){
+  try {
+    if(!navigator.serviceWorker || !navigator.serviceWorker.getRegistrations) return Promise.resolve();
+    return navigator.serviceWorker.getRegistrations().then(function(regs){
+      var rootScope;
+      try { rootScope=new URL('./', location.href).href; } catch(e){ rootScope=''; }
+      (regs||[]).forEach(function(reg){
+        try {
+          var active=(reg && reg.active && reg.active.scriptURL) || '';
+          if(reg.scope!==rootScope || /flutter_service_worker\.js$/.test(active)){
+            reg.unregister();
+          }
+        } catch(e){}
+      });
+      if(window.caches && caches.keys){
+        return caches.keys().then(function(keys){
+          (keys||[]).forEach(function(k){ if(/^flutter-/.test(k)){ try{ caches.delete(k); }catch(e){} } });
+        });
+      }
+    }).catch(function(){});
+  } catch(e){ return Promise.resolve(); }
+}
 function initCoverSW(){
   if(COVER_SW_READY) return COVER_SW_READY;
   if(!('serviceWorker' in navigator)){ COVER_SW_READY=Promise.resolve(null); return COVER_SW_READY; }
   try {
-    COVER_SW_READY=navigator.serviceWorker.register('./sw.js')
+    COVER_SW_READY=cleanupLegacySW().then(function(){ return navigator.serviceWorker.register('./sw.js'); })
       .then(function(){ return navigator.serviceWorker.ready; })
       .then(function(reg){ postCoverMessage({type:'CLEAN_COVER_CACHE'},reg); return reg; })
       .catch(function(){ return null; });
