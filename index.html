@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231103200">
+<meta name="app-version" content="20261231103809">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -1849,6 +1849,7 @@ function renderHome(seq){
     +'<button class="tool-btn" onclick="navToLogin()">账号登录 / 切换</button>'
     +'<div class="section-title">🎨 主题与外观</div>'
     +'<button class="tool-btn" onclick="navToTheme()">主题选择（当前：'+esc(themeName(store.get('jm_theme','pink')))+'）</button>'
+    +'<button class="tool-btn" onclick="clearImageCache()">清理图片缓存</button>'
     +'<div class="gray-text small" style="text-align:center;margin-top:16px;">'+esc(auth.jwt?('当前账号：'+auth.username):'当前为游客模式')+'</div>'
     +'<div class="server-status checking" id="serverStatusBox" role="status" aria-live="polite"><span class="server-status-dot"></span><span>服务器连接：<span id="serverStatusText">检测中…</span></span></div>';
   refreshServerStatus(seq);
@@ -1856,6 +1857,32 @@ function renderHome(seq){
 window.navToSearch=function(){ nav('/search'); };
 window.navToLogin=function(){ if(auth.jwt) loginShowForm=false; else loginShowForm=true; nav('/login'); };
 window.navToTheme=function(){ nav('/theme'); };
+/* 测试工具：一键清理全部图片缓存（分片/整页图片、封面地址与封面缓存） */
+window.clearImageCache=async function(){
+  try {
+    pageBlobMem.clear();
+    coverUrlMem.clear();
+    pagePreviewMem.clear();
+    pageCacheIndex=[]; pageCacheBytes=0;
+    if(pageCacheIndexTimer){ clearTimeout(pageCacheIndexTimer); pageCacheIndexTimer=0; }
+    var db=await idbOpen();
+    await new Promise(function(resolve){
+      try {
+        var tx=db.transaction(['blobs','json'],'readwrite');
+        tx.objectStore('blobs').clear();
+        tx.objectStore('json').clear();
+        tx.oncomplete=function(){ resolve(); };
+        tx.onerror=tx.onabort=function(){ resolve(); };
+      } catch(e){ resolve(); }
+    });
+    if(window.caches){
+      try { await caches.delete(CFG.cache.coverName); } catch(e){}
+      try { await caches.delete('jm-cover-meta-v1'); } catch(e){}
+    }
+  } catch(e){}
+  toast('已清理图片缓存');
+  if(parseHash().path==='/home') renderRoute();
+};
 window.openLatest=function(){ nav('/list',{type:'latest',title:'最新发布',page:'1'}); };
 window.openRandom=function(){ nav('/list',{type:'random',title:'随机推荐',page:'1'}); };
 window.openWeekChoose=function(){ nav('/week'); };
