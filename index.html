@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231105258">
+<meta name="app-version" content="20261231105949">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -108,6 +108,8 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .kv .k{color:var(--white);white-space:nowrap;flex:none;}
 .kv .v{color:var(--white);flex:1;word-break:break-word;white-space:pre-wrap;}
 .kv .v.pink{color:var(--pink);}
+.tag-list{display:flex;flex-wrap:wrap;gap:6px;white-space:normal;}
+.tag-chip{padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card2);color:var(--cyan);font-size:13.5px;line-height:1.4;}
 .cover-wrap{position:relative;overflow:hidden;border-radius:8px;border:1px solid var(--cover);background:var(--cover-from);display:flex;align-items:center;justify-content:center;flex:none;}
 .cover-wrap span{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--cover-label);font-size:12px;font-weight:700;text-align:center;padding:2px;}
 .cover-wrap img{position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block;background:transparent;}
@@ -2098,7 +2100,16 @@ function renderDetailHTML(album,aid){
     ['简介: ',desc,false]
   ];
   var html='<div class="info-card">'+coverHTML(aid,'detail-cover');
-  rows.forEach(function(r){ if(!r[0].startsWith('发布日期')||pubDate) html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'"'+(r[0].startsWith('收藏状态')?' id="favStateText"':'')+'>'+esc(r[1])+'</div></div>'; });
+  rows.forEach(function(r){
+    if(r[0].startsWith('发布日期') && !pubDate) return;
+    if(r[0]==='标签: '){
+      // 标签逐项做成可点击按钮，点击查看拥有该标签的全部本子
+      var tagItems=tags?tags.split(/,\s*/).filter(function(x){return x;}):[];
+      html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v tag-list" id="detailTags">'+tagItems.map(function(t){ return '<button type="button" class="tag-chip" data-tag="'+esc(t)+'">'+esc(t)+'</button>'; }).join('')+'</div></div>';
+      return;
+    }
+    html+='<div class="kv"><div class="k">'+esc(r[0])+'</div><div class="v'+(r[2]?' pink':'')+'"'+(r[0].startsWith('收藏状态')?' id="favStateText"':'')+'>'+esc(r[1])+'</div></div>';
+  });
   html+='</div>'
     +'<button class="tool-btn pink" onclick="openReaderFor(\''+esc(aid)+'\')">'+(cont?'继续阅读':'阅读本子')+'</button>'
     +'<button class="tool-btn pink" id="favBtn" data-aid="'+esc(aid)+'">'+(fav?'取消收藏':'收藏作品')+'</button>'
@@ -2107,6 +2118,8 @@ function renderDetailHTML(album,aid){
   $view.innerHTML=html;
   hydrateCovers($view);
   var ab=$('authorBtn'); if(ab) ab.onclick=function(){ openAuthorWorks(author.split(',')[0].trim()); };
+  var tl=$('detailTags');
+  if(tl) tl.onclick=function(e){ var b=e.target && e.target.closest ? e.target.closest('.tag-chip') : null; if(!b) return; var t=b.getAttribute('data-tag'); if(t) openTagWorks(t); };
   var fb=$('favBtn'); if(fb) fb.onclick=function(){ toggleFavoriteFor(aid,fav); };
 }
 window.openReaderFor=function(id){ nav('/reader',{id:id}); };
@@ -2135,6 +2148,11 @@ function flushReaderProgress(){
   if(reader && reader.images && reader.images.length) saveProgress(reader.aid,reader.chapterIdx,reader.pageIdx);
   flushProgress();
 }
+/* 按标签查看全部本子：复用搜索列表（tag=3 即按标签搜索） */
+window.openTagWorks=function(tag){
+  tag=String(tag||'').trim(); if(!tag) return;
+  nav('/list',{type:'search',tag:'3',q:tag,title:'标签 · '+tag,page:'1'});
+};
 function openAuthorWorks(firstAuthor){
   nav('/list',{type:'author',author:firstAuthor,title:'作者作品（'+firstAuthor+'）',page:'1'});
 }
