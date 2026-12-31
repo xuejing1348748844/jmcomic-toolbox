@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="JMComic">
 <meta name="description" content="JMComic 工具箱 - 纯网页版">
-<meta name="app-version" content="20261231072917">
+<meta name="app-version" content="20261231084109">
 <link rel="apple-touch-icon" href="icons/Icon-192.png">
 <link rel="icon" type="image/png" href="favicon.png">
 <link rel="manifest" href="manifest.json">
@@ -193,7 +193,13 @@ body.reader-mode #view{padding:0;max-width:none;margin:0;height:100%;}
 .reader-title .t-chapter{font-size:16px;font-weight:500;color:var(--ny-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .reader-btn{display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:42px;height:42px;padding:0;border-radius:50%;border:0;background:transparent;color:var(--ny-accent);cursor:pointer;transition:background .15s,color .15s;}
 .reader-btn svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;}
+.reader-btn.on{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 1px currentColor;}
 .reader-btn:active{opacity:.58;}
+/* 内存占用浮窗：只在手动打开时显示，固定左上角，等宽数字避免跳动 */
+.mem-hud{position:absolute;left:10px;top:64px;z-index:9;pointer-events:none;padding:7px 10px;border-radius:10px;border:1px solid var(--ny-line);background:rgba(20,18,22,.78);color:#fff;font-size:11.5px;line-height:1.6;font-variant-numeric:tabular-nums;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);max-width:210px;}
+.mem-hud b{color:var(--ny-accent);font-weight:700;}
+.mem-hud .warn{color:#ffb35c;}
+.mem-hud.hidden{display:none;}
 .reader-btn:disabled{opacity:.32;}
 .reader-bar.bottom{bottom:max(10px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(460px,calc(100% - 32px));padding:6px 10px;gap:8px;border-radius:10px;border:1px solid var(--ny-line);background:var(--reader-bar-bg2);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);}
 .reader-counter{flex:0 0 auto;min-width:76px;text-align:center;padding:8px 12px;border-radius:7px;border:0;background:var(--accent-soft);color:var(--ny-accent);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;cursor:pointer;}
@@ -1529,6 +1535,7 @@ function doGuestEnter(){ gateShowForm=false; nav('/home'); }
 
 /* ----------------------------- 路由渲染 ----------------------------- */
 function cleanupReader(){
+  if(memHudTimer){ clearInterval(memHudTimer); memHudTimer=0; }
   if(!reader) return;
   flushReaderProgress();
   try {
@@ -2580,7 +2587,8 @@ var READER_ICONS={
   list:'<svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg>',
   gear:'<svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h2M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
   prev:'<svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg>',
-  next:'<svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>'
+  next:'<svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg>',
+  mem:'<svg viewBox="0 0 24 24"><path d="M5 15V9M10 18V6M15 16v-6M20 18V6"/></svg>'
 };
 function applyReaderRootClasses(r){
   if(!r || !r.root) return;
@@ -2619,7 +2627,8 @@ function buildReaderShell(r){
     +'<div class="reader-progress" id="readerProgressBar"></div>'
     +'<div class="reader-scroll" id="readerScroll"><div class="reader-pages" id="readerPages"></div></div>'
     +'<div class="reader-bar top"><div class="reader-title-group"><button class="reader-btn" onclick="readerBack()" aria-label="返回">'+READER_ICONS.back+'</button><div class="reader-title"><div class="t-manga" id="readerMangaTitle"></div><div class="t-chapter" id="readerTitle"></div></div></div>'
-    +'<div class="reader-actions"><button class="reader-btn" onclick="openReaderChapters()" aria-label="章节列表" title="章节列表">'+READER_ICONS.list+'</button><button class="reader-btn" onclick="openReaderSettings()" aria-label="阅读设置" title="阅读设置">'+READER_ICONS.gear+'</button></div></div>'
+    +'<div class="reader-actions"><button class="reader-btn" onclick="openReaderChapters()" aria-label="章节列表" title="章节列表">'+READER_ICONS.list+'</button><button class="reader-btn" id="rMemBtn" onclick="toggleMemHud()" aria-label="内存占用显示" title="内存占用显示">'+READER_ICONS.mem+'</button><button class="reader-btn" onclick="openReaderSettings()" aria-label="阅读设置" title="阅读设置">'+READER_ICONS.gear+'</button></div></div>'
+    +'<div class="mem-hud hidden" id="memHud"></div>'
     +'<div class="reader-bar bottom"><button class="reader-btn" id="rPrevCh" onclick="readerPrevChapter()" aria-label="上一话" title="上一话">'+READER_ICONS.prev+'</button><button class="reader-counter" id="rProgressCount" onclick="readerJumpPrompt()">0 / 0</button><input type="range" id="rSlider" class="reader-slider" min="0" max="0" value="0" step="1" oninput="readerSeek(this.value)" onchange="readerSeekEnd(this.value)" aria-label="阅读进度"><button class="reader-btn" id="rNextCh" onclick="readerNextChapter()" aria-label="下一话" title="下一话">'+READER_ICONS.next+'</button></div>'
     +'<div class="reader-overlay" id="readerOverlay"><div class="spinner"></div><div id="readerOverlayText">正在加载章节</div><button class="tool-btn hidden" id="readerRetry" onclick="retryReaderChapter()">重试</button><button class="tool-btn yellow" id="readerOverlayBack" onclick="readerBack()">返回</button></div>'
     +'<div class="ny-sheet-mask" id="readerSheetMask" onclick="if(event.target===this)closeReaderSheet()"><div class="ny-sheet" id="readerSheet"></div></div>'
@@ -2674,6 +2683,7 @@ function buildReaderShell(r){
     if(btn && reader===r){ var idx=parseInt(btn.getAttribute('data-error-index'),10); if(isFinite(idx)) requestPage(r,idx); }
   });
   syncReaderViewport(true);
+  applyMemHudState();
 }
 function showReaderOverlay(text, showRetry){
   if(!reader || !reader.overlay) return;
@@ -3197,6 +3207,50 @@ var PAGE_LOAD_CONCURRENCY_FAST=9;
 var READER_WINDOW_BACK=3, READER_WINDOW_AHEAD=5; /* 加载窗口：前方 5 页、身后 3 页 */
 var READER_KEEP_BACK=3, READER_KEEP_AHEAD=5;     /* 常驻窗口：前方 5 页 + 当前页 + 身后 3 页 = 最多 9 页，离开即回收 */
 var READER_URGENT_BACK=1, READER_URGENT_AHEAD=2;
+/* 内存占用显示：手动开关（工具栏按钮），关掉后不跑任何定时任务 */
+var memHudTimer=0;
+function memHudOn(){ return store.get('jm_mem_hud','0')==='1'; }
+function pageBitmapBytes(r){
+  if(!r || !r.loaded) return 0;
+  var bytes=0;
+  r.loaded.forEach(function(info){ bytes+=(info.width||0)*(info.height||0)*4; });
+  return bytes;
+}
+function fmtMB(bytes){ return (bytes/1048576).toFixed(bytes>104857600?0:1); }
+function renderMemHud(){
+  var r=reader, el=$('memHud');
+  if(!el) return;
+  if(!r || !memHudOn()){ el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  var bit=pageBitmapBytes(r), pages=r.loaded?r.loaded.size:0;
+  var heap='—', limit='';
+  try {
+    if(performance && performance.memory && performance.memory.usedJSHeapSize){
+      heap=fmtMB(performance.memory.usedJSHeapSize)+' MB';
+      limit=' / '+fmtMB(performance.memory.jsHeapSizeLimit)+'';
+    }
+  } catch(e){}
+  var cacheTxt='—';
+  if(pageCacheIndex) cacheTxt=pageCacheIndex.length+' 条 · '+fmtMB(pageCacheBytes)+' MB';
+  var totalPages=r.images?r.images.length:0;
+  el.innerHTML='<div>位图 <b>'+fmtMB(bit)+' MB</b> · 常驻 '+pages+' 页</div>'
+    +'<div>JS 堆 '+heap+(limit?(' '+limit):'')+'</div>'
+    +'<div>磁盘缓存 '+cacheTxt+'</div>'
+    +'<div style="opacity:.7">第 '+(r.pageIdx+1)+' / '+totalPages+' 页 · '+(r.mode==='WEBTOON'?'条漫':'单页')+'</div>';
+}
+function applyMemHudState(){
+  var on=memHudOn();
+  var btn=$('rMemBtn');
+  if(btn){ if(on) btn.classList.add('on'); else btn.classList.remove('on'); }
+  if(memHudTimer){ clearInterval(memHudTimer); memHudTimer=0; }
+  if(on){ renderMemHud(); memHudTimer=setInterval(renderMemHud, 1500); }
+  else renderMemHud();
+}
+window.toggleMemHud=function(){
+  store.set('jm_mem_hud', memHudOn()?'0':'1');
+  applyMemHudState();
+  if(reader) toast(memHudOn()?'已开启内存显示':'已关闭内存显示');
+};
 function readerPageUrgent(r, index){
   return !!r && index>=r.pageIdx-READER_URGENT_BACK && index<=r.pageIdx+READER_URGENT_AHEAD;
 }
@@ -3511,7 +3565,7 @@ window.__jmDiag=function(){
   return {
     mode:r?r.mode:null, pageIdx:r?r.pageIdx:-1, scrollSpeed:r?Math.round(r.scrollSpeed||0):0,
     loaded:r&&r.loaded?r.loaded.size:0, total:r&&r.images?r.images.length:0,
-    cacheEntries:pageCacheIndex?pageCacheIndex.length:-1, cacheBytes:pageCacheBytes||0
+    cacheEntries:pageCacheIndex?pageCacheIndex.length:-1, cacheBytes:pageCacheBytes||0, memHud:!!memHudTimer
   };
 };
 function boot(){
